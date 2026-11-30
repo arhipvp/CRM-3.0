@@ -222,15 +222,16 @@ class BenchmarkRunnerTests(TestCase):
                 }
             ]
         }
-        with patch("apps.policies.benchmark_run.httpx.Client") as http, patch(
-            "apps.policies.benchmark_run.OpenAI"
-        ) as paid:
-            http.return_value.__enter__.return_value.get.return_value.json.return_value = (
-                catalog
-            )
+        with (
+            patch("apps.policies.benchmark_run.requests.Session") as session_class,
+            patch("apps.policies.benchmark_run.OpenAI") as paid,
+        ):
+            session = session_class.return_value.__enter__.return_value
+            session.get.return_value.json.return_value = catalog
             self.assertEqual(
                 main(["--run-dir", str(root), "--stage", "1", "--dry-run"]), 0
             )
+            session.get.assert_called_once()
             paid.assert_not_called()
         self.assertFalse((root / "ledger.json").exists())
         self.assertTrue((root / "stage-1-estimates.json").exists())
