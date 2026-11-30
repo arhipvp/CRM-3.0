@@ -151,6 +151,48 @@ describe('CommissionsView', () => {
     expect(screen.queryByRole('button', { name: /Показать ещё/ })).not.toBeInTheDocument();
   });
 
+  it('shows the saved comment next to the selected statement name', async () => {
+    const user = userEvent.setup();
+    const statement: Statement = {
+      id: 'with-comment',
+      name: 'Финист',
+      comment: '  Проверить выписку  ',
+      statementType: 'income',
+      status: 'draft',
+      totalAmount: '0',
+      recordsCount: 0,
+      createdAt: '2026-03-06T10:00:00Z',
+      updatedAt: '2026-03-06T10:00:00Z',
+    };
+
+    render(
+      <MemoryRouter>
+        <NotificationProvider>
+          <CommissionsView
+            payments={[]}
+            policies={[]}
+            statements={[
+              statement,
+              { ...statement, id: 'blank-comment', name: 'Без комментария', comment: '   ' },
+            ]}
+            salesChannels={[]}
+            hasCommissionsSnapshotLoaded
+          />
+        </NotificationProvider>
+      </MemoryRouter>,
+    );
+
+    await user.click(screen.getByRole('button', { name: /Финист/ }));
+
+    const comment = screen.getByText('- Проверить выписку');
+    expect(comment.parentElement).toHaveTextContent(/^Финист - Проверить выписку$/);
+
+    await user.click(screen.getByRole('button', { name: /Без комментария/ }));
+
+    expect(comment).not.toBeInTheDocument();
+    expect(screen.getAllByText('Без комментария', { exact: true })).toHaveLength(2);
+  });
+
   it('shows a route-level loading state while statements snapshot is loading', () => {
     render(
       <MemoryRouter>

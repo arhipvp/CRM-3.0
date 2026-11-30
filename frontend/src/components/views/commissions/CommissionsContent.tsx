@@ -126,6 +126,8 @@ export const CommissionsContent = ({ model }: { model: CommissionsController }) 
     handleDeleteStatementConfirm,
     ConfirmDialogRenderer,
   } = model;
+  const selectedStatementComment = selectedStatement?.comment?.trim();
+
   if (isLoading) {
     return (
       <section aria-labelledby="commissionsViewHeading" className="app-page">
@@ -323,12 +325,20 @@ export const CommissionsContent = ({ model }: { model: CommissionsController }) 
                 <div className="rounded-2xl border bg-white shadow-md p-6 space-y-6 border-sky-500 ring-2 ring-sky-400/30">
                   <div className="flex flex-col gap-4">
                     <div className="flex flex-wrap items-start justify-between gap-4">
-                      <div className="space-y-2">
+                      <div className="min-w-0 space-y-2">
                         <p className="text-xs uppercase tracking-[0.2em] text-slate-400">
                           Ведомость
                         </p>
-                        <p className="text-lg font-semibold text-slate-900">
+                        <p className="wrap-anywhere text-lg font-semibold text-slate-900">
                           {normalizeText(selectedStatement.name)}
+                          {selectedStatementComment && (
+                            <>
+                              {' '}
+                              <span className="whitespace-pre-wrap text-xs font-semibold text-rose-600">
+                                - {selectedStatementComment}
+                              </span>
+                            </>
+                          )}
                         </p>
                         <p className="text-xs text-slate-500">
                           {selectedStatementTypeLabel} · {selectedStatementStatusLabel}
