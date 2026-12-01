@@ -335,7 +335,7 @@ class RecognizePolicyAiVerificationTests(SimpleTestCase):
                     "представителей страховщика",
                     prompt,
                 )
-                self.assertIn("ПАО „Группа Ренессанс Страхование“", prompt)
+                self.assertIn("ПАО «Группа Ренессанс Страхование»", prompt)
                 self.assertIn(
                     "Упоминание банка Сбер или Сбербанка в ипотечных реквизитах "
                     "не подтверждает страховщика СберСтрахование",
