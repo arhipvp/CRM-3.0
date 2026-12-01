@@ -330,6 +330,13 @@ class RecognizePolicyAiVerificationTests(SimpleTestCase):
                     prompt,
                 )
                 self.assertIn(
+                    'policy.sales_channel = "Гриша. Ренессанс" только если страховщик — '
+                    "Ренессанс страхование и Музыченко указан среди агентов или "
+                    "представителей страховщика",
+                    prompt,
+                )
+                self.assertIn("ПАО „Группа Ренессанс Страхование“", prompt)
+                self.assertIn(
                     "Упоминание банка Сбер или Сбербанка в ипотечных реквизитах "
                     "не подтверждает страховщика СберСтрахование",
                     prompt,
@@ -339,8 +346,15 @@ class RecognizePolicyAiVerificationTests(SimpleTestCase):
                 self.assertIn("Г. В. Музыченко", prompt)
                 self.assertIn("тексте и на сканах", prompt)
                 self.assertIn("Музыченко указан только как страхователь", prompt)
-                self.assertIn("Для другого страховщика", prompt)
-                self.assertIn("если агент Музыченко не подтверждён", prompt)
+                self.assertIn(
+                    "кроме РЕСО-Гарантии, СберСтрахования и Ренессанс страхования",
+                    prompt,
+                )
+                self.assertIn(
+                    "если роль Музыченко как агента или представителя "
+                    "страховщика не подтверждена",
+                    prompt,
+                )
                 self.assertIn('фамилии агентов "Перебоева" или "Лежнев"', prompt)
 
     @override_settings(AI_POLICY_PROMPT="")
@@ -359,6 +373,17 @@ class RecognizePolicyAiVerificationTests(SimpleTestCase):
             ("РЕСО-Гарантия. Страхователь: Музыченко Г. В.", ""),
             ("Ингосстрах. Агент: Г. В. Музыченко.", ""),
             ("РЕСО-Гарантия. Агент: Иванов И. И.", ""),
+            ("Ренессанс Страхование. Агент: МУЗЫЧЕНКО Г. В.", "Гриша. Ренессанс"),
+            (
+                "ПАО «Группа Ренессанс Страхование». Представитель: Г. В. Музыченко.",
+                "Гриша. Ренессанс",
+            ),
+            ("Ренессанс Страхование. Страхователь: Музыченко Г. В.", ""),
+            ("Ренессанс Страхование. Агент: Иванов И. И.", ""),
+            (
+                "Ренессанс Страхование. Агент: Перебоева. Страхователь: Музыченко.",
+                "Перебоева",
+            ),
         ):
             with self.subTest(source=source):
                 answer = json.loads(self._build_answer(""))
@@ -379,6 +404,10 @@ class RecognizePolicyAiVerificationTests(SimpleTestCase):
                     self.assertIn(
                         'policy.sales_channel = "Гриша. Сбер"', messages[0]["content"]
                     )
+                    self.assertIn(
+                        'policy.sales_channel = "Гриша. Ренессанс"',
+                        messages[0]["content"],
+                    )
                     self.assertIn(source, messages[1]["content"])
 
     @override_settings(AI_POLICY_PROMPT="")
@@ -387,7 +416,7 @@ class RecognizePolicyAiVerificationTests(SimpleTestCase):
         self, chat_mock
     ) -> None:
         answer = json.loads(self._build_answer(""))
-        answer["policy"]["sales_channel"] = "Гриша. Ресо"
+        answer["policy"]["sales_channel"] = "Гриша. Ренессанс"
         raw_answer = json.dumps(answer, ensure_ascii=False)
         chat_mock.side_effect = [raw_answer, raw_answer]
         image = Image.new("RGB", (20, 10), "white")
@@ -398,7 +427,7 @@ class RecognizePolicyAiVerificationTests(SimpleTestCase):
             [{"name": "policy.jpg", "content": buffer.getvalue(), "text": ""}]
         )
 
-        self.assertEqual(data["policy"]["sales_channel"], "Гриша. Ресо")
+        self.assertEqual(data["policy"]["sales_channel"], "Гриша. Ренессанс")
         self.assertEqual(chat_mock.call_count, 2)
         for call in chat_mock.call_args_list:
             self.assertIn(
@@ -407,6 +436,10 @@ class RecognizePolicyAiVerificationTests(SimpleTestCase):
             )
             self.assertIn(
                 'policy.sales_channel = "Гриша. Сбер"',
+                call.args[0][0]["content"],
+            )
+            self.assertIn(
+                'policy.sales_channel = "Гриша. Ренессанс"',
                 call.args[0][0]["content"],
             )
             self.assertTrue(

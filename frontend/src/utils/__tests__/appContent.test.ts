@@ -42,6 +42,26 @@ describe('matchSalesChannel', () => {
     },
   );
 
+  it.each(['Гриша. Ренессанс', '  ГРИША. РЕНЕССАНС  '])(
+    'selects the exact Renaissance channel over similar channels for %s',
+    (value) => {
+      const chernyshov = {
+        id: 'chernyshov',
+        name: 'Чернышов, Ренессанс',
+        createdAt: '',
+        updatedAt: '',
+      };
+      const grisha = {
+        id: 'grisha-renaissance',
+        name: 'Гриша. Ренессанс',
+        createdAt: '',
+        updatedAt: '',
+      };
+
+      expect(matchSalesChannel([channels[1], chernyshov, grisha], value)?.id).toBe(grisha.id);
+    },
+  );
+
   it.each(['', '   '])('returns no channel for an empty value %j', (value) => {
     expect(matchSalesChannel(channels, value)).toBeUndefined();
   });
