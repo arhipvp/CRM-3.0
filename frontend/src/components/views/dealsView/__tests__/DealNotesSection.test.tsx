@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DriveFile } from '../../../../types';
 import { DealNotesSection } from '../DealNotesSection';
@@ -39,6 +39,61 @@ const baseProps = {
 describe('DealNotesSection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  afterEach(() => vi.useRealTimers());
+
+  it('приглушает старые заметки с учётом даты создания и важности', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const now = new Date(2026, 3, 30, 12);
+    vi.setSystemTime(now);
+
+    const old = {
+      ...note,
+      id: 'old',
+      body: 'Старая заметка',
+      createdAt: new Date(2026, 1, 27, 23, 59).toISOString(),
+      updatedAt: now.toISOString(),
+    };
+    const notes = [
+      old,
+      { ...old, id: 'important', body: 'Важная старая заметка', isImportant: true },
+      {
+        ...note,
+        id: 'boundary',
+        body: 'Заметка на границе',
+        createdAt: new Date(2026, 1, 28).toISOString(),
+      },
+      {
+        ...note,
+        id: 'recent',
+        body: 'Свежая заметка',
+        createdAt: new Date(2026, 2, 1).toISOString(),
+        isImportant: true,
+      },
+      { ...note, id: 'invalid', body: 'Заметка без даты', createdAt: '' },
+    ];
+
+    const { rerender } = render(<DealNotesSection {...baseProps} notes={notes} />);
+
+    expect(screen.getByText('Старая заметка').closest('article')).toHaveClass('bg-amber-50/50');
+    expect(screen.getByText('Важная старая заметка').closest('article')).toHaveClass(
+      'bg-rose-50/50',
+    );
+    expect(screen.getByText('Заметка на границе').closest('article')).toHaveClass('bg-amber-50');
+    expect(screen.getByText('Свежая заметка').closest('article')).toHaveClass('bg-rose-50');
+    expect(screen.getByText('Заметка без даты').closest('article')).toHaveClass('bg-amber-50');
+
+    rerender(
+      <DealNotesSection
+        {...baseProps}
+        notes={[{ ...old, deletedAt: now.toISOString() }]}
+        notesFilter="archived"
+      />,
+    );
+    expect(screen.getByRole('article')).toHaveClass('bg-amber-50/50');
+    fireEvent.click(screen.getByRole('button', { name: 'Восстановить' }));
+    expect(baseProps.onRestoreNote).toHaveBeenCalledWith(old.id);
   });
 
   it('renders filters, note modal and invokes handlers', () => {

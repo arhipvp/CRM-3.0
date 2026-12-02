@@ -3,7 +3,7 @@
 import type { DriveFile, Note } from '../../../types';
 import { downloadDealDriveFiles } from '../../../api';
 import { API_BASE, requestBlob } from '../../../api/request';
-import { formatDate } from './helpers';
+import { formatDate, getTwoMonthCutoff } from './helpers';
 import { ColoredLabel } from '../../common/ColoredLabel';
 import { LinkifiedText } from '../../common/LinkifiedText';
 import { InlineAlert } from '../../common/InlineAlert';
@@ -46,7 +46,25 @@ const filterOptions: { value: 'active' | 'archived'; label: string }[] = [
   { value: 'archived', label: 'Показать удаленные заметки' },
 ];
 
-export const DealNotesSection: React.FC<DealNotesSectionProps> = ({
+const NOTE_CARD_CLASS =
+  'relative mb-4 break-inside-avoid-column overflow-hidden rounded-[28px] border p-4 pb-5 text-slate-900 transition hover:-translate-y-1';
+const NOTE_ACCENT_CLASS = 'absolute right-4 top-2 h-3 w-12 rounded-full';
+const NOTE_TONES = {
+  default: {
+    card: 'border-amber-200 bg-amber-50 shadow-[0_20px_40px_rgba(245,158,11,0.25)]',
+    mutedCard: 'border-amber-200/50 bg-amber-50/50 shadow-sm',
+    accent: 'bg-amber-300',
+    accentShadow: 'shadow-[0_4px_15px_rgba(245,158,11,0.5)]',
+  },
+  important: {
+    card: 'border-rose-300 bg-rose-50 shadow-[0_20px_40px_rgba(244,63,94,0.2)]',
+    mutedCard: 'border-rose-300/50 bg-rose-50/50 shadow-sm',
+    accent: 'bg-rose-300',
+    accentShadow: 'shadow-[0_4px_15px_rgba(244,63,94,0.5)]',
+  },
+};
+
+export function DealNotesSection({
   dealId,
   notes,
   notesLoading,
@@ -65,7 +83,7 @@ export const DealNotesSection: React.FC<DealNotesSectionProps> = ({
   onRemoveNoteAttachment,
   onArchiveNote,
   onRestoreNote,
-}) => {
+}: DealNotesSectionProps) {
   const renderStatusMessage = (message: string, tone: 'default' | 'danger' = 'default') => {
     if (tone === 'danger') {
       return <InlineAlert>{message}</InlineAlert>;
@@ -303,6 +321,8 @@ export const DealNotesSection: React.FC<DealNotesSectionProps> = ({
     );
   };
 
+  const ageCutoff = getTwoMonthCutoff(new Date());
+
   return (
     <>
       <section className="app-panel p-6 shadow-none space-y-6">
@@ -349,12 +369,11 @@ export const DealNotesSection: React.FC<DealNotesSectionProps> = ({
           <div className="columns-1 gap-4 space-y-4 sm:columns-2 xl:columns-3 2xl:columns-4">
             {notes.map((note) => {
               const isImportant = Boolean(note.isImportant);
-              const cardClassName = isImportant
-                ? 'relative mb-4 break-inside-avoid-column overflow-hidden rounded-[28px] border border-rose-300 bg-rose-50 p-4 pb-5 text-slate-900 shadow-[0_20px_40px_rgba(244,63,94,0.2)] transition hover:-translate-y-1'
-                : 'relative mb-4 break-inside-avoid-column overflow-hidden rounded-[28px] border border-amber-200 bg-amber-50 p-4 pb-5 text-slate-900 shadow-[0_20px_40px_rgba(245,158,11,0.25)] transition hover:-translate-y-1';
-              const accentClassName = isImportant
-                ? 'absolute right-4 top-2 h-3 w-12 rounded-full bg-rose-300 opacity-80 shadow-[0_4px_15px_rgba(244,63,94,0.5)]'
-                : 'absolute right-4 top-2 h-3 w-12 rounded-full bg-amber-300 opacity-80 shadow-[0_4px_15px_rgba(245,158,11,0.5)]';
+              const isOld = Date.parse(note.createdAt) < ageCutoff;
+              const tone = NOTE_TONES[isImportant ? 'important' : 'default'];
+              const cardClassName = `${NOTE_CARD_CLASS} ${isOld ? tone.mutedCard : tone.card}`;
+              const accentEffect = isOld ? 'opacity-40' : `opacity-80 ${tone.accentShadow}`;
+              const accentClassName = `${NOTE_ACCENT_CLASS} ${tone.accent} ${accentEffect}`;
               const attachmentClassName = isImportant
                 ? 'flex items-center gap-2 rounded-xl border border-rose-200 bg-white px-2 py-2 text-xs text-slate-700 shadow-sm transition hover:bg-rose-100'
                 : 'flex items-center gap-2 rounded-xl border border-amber-200 bg-white px-2 py-2 text-xs text-slate-700 shadow-sm transition hover:bg-amber-100';
@@ -550,4 +569,4 @@ export const DealNotesSection: React.FC<DealNotesSectionProps> = ({
       )}
     </>
   );
-};
+}

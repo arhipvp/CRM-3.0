@@ -497,6 +497,15 @@ textarea {
   text-shadow: 0 0 6px rgba(15, 23, 42, 0.22);
 }
 
+.quote-row-muted > td:not(:last-child) {
+  color: var(--app-text-muted);
+}
+
+.quote-row-muted > td:not(:last-child) :is(a, span) {
+  /* Override link colors and the inline color from ColoredLabel. */
+  color: inherit !important;
+}
+
 .search-clear-btn {
   position: absolute;
   top: 50%;

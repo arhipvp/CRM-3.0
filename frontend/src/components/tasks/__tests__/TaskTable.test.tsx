@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { TaskTable } from '../TaskTable';
@@ -81,6 +81,37 @@ describe('TaskTable', () => {
     );
 
     expect(screen.getByRole('button', { name: 'Выполнено' })).toBeDisabled();
+  });
+
+  it('deletes a completed task without asking for confirmation', async () => {
+    const user = userEvent.setup();
+    const onDeleteTask = vi.fn().mockResolvedValue(undefined);
+    render(
+      <TaskTable tasks={[buildTask({ status: 'done' })]} showActions onDeleteTask={onDeleteTask} />,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Удалить' }));
+
+    expect(onDeleteTask).toHaveBeenCalledExactlyOnceWith('task-1');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('deletes an unfinished task only after confirmation', async () => {
+    const user = userEvent.setup();
+    const onDeleteTask = vi.fn().mockResolvedValue(undefined);
+    render(<TaskTable tasks={[buildTask()]} showActions onDeleteTask={onDeleteTask} />);
+
+    await user.click(screen.getByRole('button', { name: 'Удалить' }));
+    expect(onDeleteTask).not.toHaveBeenCalled();
+
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Отмена' }));
+    expect(onDeleteTask).not.toHaveBeenCalled();
+    expect(screen.getByText('Срочная задача')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Удалить' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Удалить' }));
+    expect(onDeleteTask).toHaveBeenCalledExactlyOnceWith('task-1');
   });
 
   it('renders completion comment in blue for completed task', () => {

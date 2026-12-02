@@ -73,15 +73,14 @@ export function TaskTable({
     .filter(Boolean)
     .join(' ');
 
-  const handleDelete = async (taskId: string) => {
+  const handleDelete = async (task: Task) => {
     if (!onDeleteTask) {
       return;
     }
-    const confirmed = await confirm(confirmTexts.deleteTask());
-    if (!confirmed) {
+    if (task.status !== 'done' && !(await confirm(confirmTexts.deleteTask()))) {
       return;
     }
-    onDeleteTask(taskId).catch(() => undefined);
+    onDeleteTask(task.id).catch(() => undefined);
   };
 
   const openCompletionPrompt = (taskId: string) => {
@@ -337,7 +336,7 @@ export function TaskTable({
                         )}
                         {onDeleteTask && (
                           <IconButton
-                            onClick={() => handleDelete(task.id)}
+                            onClick={() => handleDelete(task)}
                             icon="delete"
                             label="Удалить"
                             tone="danger"

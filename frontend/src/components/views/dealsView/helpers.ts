@@ -84,6 +84,13 @@ export const formatDateTime = (value?: string | null) => {
   return parsed.toLocaleString('ru-RU');
 };
 
+export function getTwoMonthCutoff(today: Date): number {
+  const month = today.getMonth() - 2;
+  const year = today.getFullYear();
+  const lastDay = new Date(year, month + 1, 0).getDate();
+  return new Date(year, month, Math.min(today.getDate(), lastDay)).getTime();
+}
+
 export const QUICK_NEXT_CONTACT_OPTIONS = [
   { label: 'Завтра', days: 1 },
   { label: 'Через 2 дня', days: 2 },

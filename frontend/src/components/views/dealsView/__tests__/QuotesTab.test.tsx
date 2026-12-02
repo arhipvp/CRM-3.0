@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { Deal, Quote } from '../../../../types';
 import { QuotesTab } from '../tabs/QuotesTab';
@@ -35,6 +35,64 @@ const buildQuote = (overrides: Partial<Quote> = {}): Quote => ({
 });
 
 describe('QuotesTab', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('приглушает расчёты строго до границы двух календарных месяцев', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 3, 30, 12));
+    const quotes = [
+      buildQuote({
+        id: 'old',
+        insuranceCompany: 'Старый расчёт',
+        createdAt: new Date(2026, 1, 27, 23, 59).toISOString(),
+      }),
+      buildQuote({
+        id: 'boundary',
+        insuranceCompany: 'Пограничный расчёт',
+        createdAt: new Date(2026, 1, 28).toISOString(),
+      }),
+      buildQuote({
+        id: 'recent',
+        insuranceCompany: 'Свежий расчёт',
+        createdAt: new Date(2026, 2, 1).toISOString(),
+      }),
+      buildQuote({
+        id: 'invalid',
+        insuranceCompany: 'Расчёт без даты',
+        createdAt: '',
+      }),
+      buildQuote({
+        id: 'deleted',
+        insuranceCompany: 'Удалённый расчёт',
+        createdAt: new Date(2026, 1, 27).toISOString(),
+        deletedAt: new Date(2026, 2, 1).toISOString(),
+      }),
+    ];
+
+    render(
+      <QuotesTab
+        selectedDeal={selectedDeal}
+        quotes={quotes}
+        onRequestAddQuote={vi.fn()}
+        onRequestEditQuote={vi.fn()}
+        onDeleteQuote={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    expect(screen.getByRole('row', { name: /Старый расчёт/ })).toHaveClass('quote-row-muted');
+    expect(screen.getByRole('row', { name: /Пограничный расчёт/ })).not.toHaveClass(
+      'quote-row-muted',
+    );
+    expect(screen.getByRole('row', { name: /Свежий расчёт/ })).not.toHaveClass('quote-row-muted');
+    expect(screen.getByRole('row', { name: /Расчёт без даты/ })).not.toHaveClass('quote-row-muted');
+    expect(screen.queryByRole('row', { name: /Удалённый расчёт/ })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: /Показывать удалённые/ }));
+    const deletedRow = screen.getByRole('row', { name: /Удалённый расчёт/ });
+    expect(deletedRow).toHaveClass('quote-row-muted', 'bg-rose-50/30');
+    expect(within(deletedRow).getByText('Каско')).toHaveClass('line-through');
+  });
+
   it('shows the insurance company logo when the quote provides one', () => {
     render(
       <QuotesTab

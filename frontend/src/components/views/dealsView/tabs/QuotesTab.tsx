@@ -1,6 +1,6 @@
 ﻿import React from 'react';
 import type { Deal, Quote } from '../../../../types';
-import { formatCurrency, formatDate } from '../helpers';
+import { formatCurrency, formatDate, getTwoMonthCutoff } from '../helpers';
 import { ColoredLabel } from '../../../common/ColoredLabel';
 import { InsuranceCompanyLogo } from '../../../common/InsuranceCompanyLogo';
 import { LinkifiedText } from '../../../common/LinkifiedText';
@@ -33,13 +33,13 @@ interface QuotesTabProps {
   onDeleteQuote: (dealId: string, quoteId: string) => Promise<void>;
 }
 
-export const QuotesTab: React.FC<QuotesTabProps> = ({
+export function QuotesTab({
   selectedDeal,
   quotes,
   onRequestAddQuote,
   onRequestEditQuote,
   onDeleteQuote,
-}) => {
+}: QuotesTabProps) {
   const [sortConfig, setSortConfig] = React.useState<{
     key: QuoteSortKey;
     direction: 'asc' | 'desc';
@@ -150,6 +150,8 @@ export const QuotesTab: React.FC<QuotesTabProps> = ({
     return null;
   }
 
+  const ageCutoff = getTwoMonthCutoff(new Date());
+
   return (
     <section className="app-panel p-6 shadow-none space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -208,6 +210,7 @@ export const QuotesTab: React.FC<QuotesTabProps> = ({
                   className={[
                     TABLE_ROW_CLASS_PLAIN,
                     quote.deletedAt ? 'bg-rose-50/30 border-rose-300' : '',
+                    Date.parse(quote.createdAt) < ageCutoff ? 'quote-row-muted' : '',
                   ]
                     .filter(Boolean)
                     .join(' ')}
@@ -310,4 +313,4 @@ export const QuotesTab: React.FC<QuotesTabProps> = ({
       </DataTableShell>
     </section>
   );
-};
+}
