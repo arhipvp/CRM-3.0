@@ -202,12 +202,22 @@ test('login page visual baseline', async ({ page }) => {
   await expect(page).toHaveScreenshot('login.png', { fullPage: true });
 });
 
+test('empty deals page visual baseline', async ({ page }) => {
+  await authenticate(page);
+  await mockWorkspace(page);
+  await page.goto('/deals');
+  await expect(page.getByRole('heading', { level: 1, name: 'Сделки' })).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(page.getByText('Сделки не найдены.')).toBeVisible();
+  await expect(page).toHaveScreenshot('deals-empty.png', { fullPage: true });
+});
+
 test('empty primary routes visual baselines', async ({ page }) => {
   await authenticate(page);
   await mockWorkspace(page);
 
   const routes = [
-    ['deals', '/deals', 'Сделки'],
     ['dashboard', '/seller-dashboard', 'Продажи по дате начала полиса'],
     ['policies', '/policies', 'Полисы'],
     ['commissions', '/commissions?financeView=all', 'Доходы и расходы'],

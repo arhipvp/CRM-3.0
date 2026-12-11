@@ -22,12 +22,14 @@ import type { DealFormValues, PreselectedDealClient } from '../forms/DealForm';
 import type { DealMailboxCreateResult, DealMailboxSyncResult } from '../../api/deals';
 import { DealDetailsPanel } from './dealsView/DealDetailsPanel';
 import { DealsList } from './dealsView/DealsList';
+import type { DealClientFilter } from './dealsView/dealsListTypes';
 import { useSelectedDeal } from '../../hooks/useSelectedDeal';
 import { isDealTabId, type DealTabId } from './dealsView/helpers';
 import { PageHeader, PageShell } from '../common/layoutPrimitives';
 
 interface DealsViewProps {
   deals: Deal[];
+  dealsList: Deal[];
   clients: Client[];
   clientDuplicateHints: Record<string, ClientDuplicateHint>;
   onClientEdit?: (client: Client) => void;
@@ -55,6 +57,7 @@ interface DealsViewProps {
   onUpdateDeal: (dealId: string, data: DealFormValues) => Promise<void>;
   onRefreshDeal?: (dealId: string) => Promise<void>;
   onRefreshDealsList?: () => Promise<void>;
+  onRetryDealsList?: () => Promise<void>;
   onPinDeal: (dealId: string) => Promise<void>;
   onUnpinDeal: (dealId: string) => Promise<void>;
   onPostponeDeal?: (dealId: string, data: DealFormValues) => Promise<void>;
@@ -130,6 +133,8 @@ interface DealsViewProps {
   dealsTotalCount: number;
   isLoadingMoreDeals: boolean;
   isRefreshingDealsList?: boolean;
+  isDealsListLoading: boolean;
+  dealsListError: string | null;
   isSelectedDealTasksLoading?: boolean;
   isSelectedDealQuotesLoading?: boolean;
   dealSearch: string;
@@ -143,10 +148,14 @@ interface DealsViewProps {
   onDealShowClosedChange: (value: boolean) => void;
   dealOrdering?: string;
   onDealOrderingChange: (value: string | undefined) => void;
+  dealClientFilter: DealClientFilter | null;
+  onDealClientFilterChange: (client: DealClientFilter | null) => void;
+  dealsQueryKey: string;
 }
 
 export const DealsView: React.FC<DealsViewProps> = ({
   deals,
+  dealsList,
   clients,
   clientDuplicateHints,
   onClientEdit,
@@ -171,6 +180,7 @@ export const DealsView: React.FC<DealsViewProps> = ({
   onUpdateDeal,
   onRefreshDeal,
   onRefreshDealsList,
+  onRetryDealsList,
   onPinDeal,
   onUnpinDeal,
   onPostponeDeal,
@@ -218,6 +228,8 @@ export const DealsView: React.FC<DealsViewProps> = ({
   dealsTotalCount,
   isLoadingMoreDeals,
   isRefreshingDealsList = false,
+  isDealsListLoading,
+  dealsListError,
   isSelectedDealTasksLoading = false,
   isSelectedDealQuotesLoading = false,
   dealSearch,
@@ -231,11 +243,14 @@ export const DealsView: React.FC<DealsViewProps> = ({
   onDealShowClosedChange,
   dealOrdering,
   onDealOrderingChange,
+  dealClientFilter,
+  onDealClientFilterChange,
+  dealsQueryKey,
 }) => {
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedTabValue = searchParams.get('tab');
   const requestedTab: DealTabId = isDealTabId(requestedTabValue) ? requestedTabValue : 'overview';
-  const { sortedDeals, selectedDeal, selectedClient, sellerUser, executorUser } = useSelectedDeal({
+  const { selectedDeal, selectedClient, sellerUser, executorUser } = useSelectedDeal({
     deals,
     clients,
     users,
@@ -274,25 +289,18 @@ export const DealsView: React.FC<DealsViewProps> = ({
 
   return (
     <PageShell>
-      <PageHeader
-        title="Сделки"
-        description="Воронка продаж и рабочая карточка выбранной сделки"
-        meta={
-          <span>
-            Загружено: {sortedDeals.length} из {dealsTotalCount}
-          </span>
-        }
-      />
+      <PageHeader title="Сделки" description="Воронка продаж и рабочая карточка выбранной сделки" />
       <section className="app-panel overflow-hidden shadow-none">
         <div className="divide-y divide-[var(--app-border)]">
           <DealsList
-            sortedDeals={sortedDeals}
+            sortedDeals={dealsList}
             selectedDeal={selectedDeal}
             dealRowFocusRequest={dealRowFocusRequest}
             dealSearch={dealSearch}
             onDealSearchChange={onDealSearchChange}
             onDealSearchSubmit={onDealSearchSubmit}
             onRefreshDealsList={onRefreshDealsList}
+            onRetryDealsList={onRetryDealsList}
             dealExecutorFilter={dealExecutorFilter}
             onDealExecutorFilterChange={onDealExecutorFilterChange}
             dealShowDeleted={dealShowDeleted}
@@ -301,11 +309,16 @@ export const DealsView: React.FC<DealsViewProps> = ({
             onDealShowClosedChange={onDealShowClosedChange}
             dealOrdering={dealOrdering}
             onDealOrderingChange={onDealOrderingChange}
+            dealClientFilter={dealClientFilter}
+            onDealClientFilterChange={onDealClientFilterChange}
+            dealsQueryKey={dealsQueryKey}
             users={users}
             dealsHasMore={dealsHasMore}
             dealsTotalCount={dealsTotalCount}
             isLoadingMoreDeals={isLoadingMoreDeals}
             isRefreshingDealsList={isRefreshingDealsList}
+            isDealsListLoading={isDealsListLoading}
+            dealsListError={dealsListError}
             onLoadMoreDeals={onLoadMoreDeals}
             onSelectDeal={(dealId) => {
               onClearDealAccessMessage?.();
@@ -330,7 +343,7 @@ export const DealsView: React.FC<DealsViewProps> = ({
             tasks={tasks}
             users={users}
             currentUser={currentUser}
-            sortedDeals={sortedDeals}
+            sortedDeals={dealsList}
             selectedDeal={selectedDeal}
             selectedClient={selectedClient}
             clientDuplicateHint={

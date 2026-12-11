@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FinancialRecord, Payment } from '../../../../types';
-import { hasUnpaidFinancialActivity, policyHasUnpaidActivity } from '../helpers';
+import {
+  formatDate,
+  getDealDeadlineBadge,
+  hasUnpaidFinancialActivity,
+  policyHasUnpaidActivity,
+} from '../helpers';
 
 const buildPayment = (overrides: Partial<Payment> = {}): Payment => ({
   id: overrides.id ?? 'payment-id',
@@ -103,5 +108,38 @@ describe('policyHasUnpaidActivity', () => {
     map.set('policy-deleted', [payment]);
 
     expect(policyHasUnpaidActivity('policy-deleted', map, [])).toBe(false);
+  });
+});
+
+describe('deal deadlines as calendar dates', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['2026-12-10', 'Просрочено: 10.12.2026', 'text-rose-800'],
+    ['2026-12-11', 'Сегодня: 11.12.2026', 'text-rose-700'],
+    ['2026-12-12', 'Скоро: 12.12.2026', 'text-orange-700'],
+    ['2026-12-14', 'Скоро: 14.12.2026', 'text-orange-700'],
+    ['2026-12-15', 'До 2 недель: 15.12.2026', 'text-amber-800'],
+    ['2026-12-25', 'До 2 недель: 25.12.2026', 'text-amber-800'],
+    ['2026-12-26', '26.12.2026', 'text-emerald-700'],
+  ])('classifies %s by its calendar day', (date, label, tone) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 11, 23, 45));
+
+    expect(getDealDeadlineBadge(date)).toMatchObject({ label, textClassName: tone });
+  });
+
+  it('renders inactive deadlines neutrally and preserves the date across time zones', () => {
+    expect(formatDate('2026-12-11')).toBe('11.12.2026');
+    expect(getDealDeadlineBadge('2026-12-11', true)).toMatchObject({
+      label: '11.12.2026',
+      textClassName: 'text-slate-600',
+    });
+    expect(getDealDeadlineBadge()).toMatchObject({
+      label: 'Нет срока',
+      textClassName: 'text-slate-600',
+    });
   });
 });

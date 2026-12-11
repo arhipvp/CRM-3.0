@@ -92,10 +92,12 @@ const createParams = () => {
     setError: vi.fn(),
     setIsSyncing: vi.fn(),
     updateAppData,
-    prependTransientDeal: vi.fn(),
+    retainDeals: vi.fn(),
+    applyClosedDealToList: vi.fn(),
+    getDealsSessionSignal: vi.fn(() => new AbortController().signal),
     invalidateDealsCache: vi.fn(),
-    refreshDeals: vi.fn(),
-    refreshDealsWithSelection: vi.fn(),
+    syncDealsByIds: vi.fn().mockResolvedValue(undefined),
+    refreshCurrentDeals: vi.fn().mockResolvedValue([]),
     selectDealById: vi.fn(),
     clearSelectedDealFocus: vi.fn(),
     resetDealSelection: vi.fn(),
@@ -173,7 +175,7 @@ describe('useDealActions', () => {
   it('сохраняет загруженный объем списка при переносе сделки', async () => {
     const params = createParams();
     updateDealMock.mockResolvedValue(createDeal());
-    params.refreshDeals.mockResolvedValue([createDeal()]);
+    params.refreshCurrentDeals.mockResolvedValue([createDeal()]);
 
     const { result } = renderHook(() => useDealActions(params));
 
@@ -186,15 +188,12 @@ describe('useDealActions', () => {
       });
     });
 
-    expect(params.refreshDeals).toHaveBeenCalledWith(params.dealFilters, {
-      force: true,
-      preserveLoadedCount: true,
-    });
+    expect(params.refreshCurrentDeals).toHaveBeenCalledWith();
   });
 
   it('после закрепления выбранной сделки обновляет список и возвращает фокус строке', async () => {
     const params = createParams();
-    params.refreshDealsWithSelection.mockResolvedValue([createDeal()]);
+    params.refreshCurrentDeals.mockResolvedValue([createDeal()]);
     pinDealMock.mockResolvedValue(createDeal({ isPinned: true }));
     const { result } = renderHook(() => useDealActions(params));
 
@@ -202,15 +201,13 @@ describe('useDealActions', () => {
       await result.current.handlePinDeal('deal-1');
     });
 
-    expect(params.refreshDealsWithSelection).toHaveBeenCalledWith(params.dealFilters, {
-      force: true,
-    });
+    expect(params.refreshCurrentDeals).toHaveBeenCalledWith();
     expect(params.requestDealRowFocus).toHaveBeenCalledWith('deal-1');
   });
 
   it('не меняет фокус при закреплении другой сделки', async () => {
     const params = createParams();
-    params.refreshDealsWithSelection.mockResolvedValue([createDeal({ id: 'deal-2' })]);
+    params.refreshCurrentDeals.mockResolvedValue([createDeal({ id: 'deal-2' })]);
     pinDealMock.mockResolvedValue(createDeal({ id: 'deal-2', isPinned: true }));
     const { result } = renderHook(() => useDealActions(params));
 
@@ -226,7 +223,7 @@ describe('useDealActions', () => {
     params.dealFilters = { client: 'client-2', executor: 'user-2', search: 'ипотека' };
     const created = createDeal({ id: 'deal-new' });
     createDealRequestMock.mockResolvedValue(created);
-    params.refreshDealsWithSelection.mockResolvedValue([createDeal({ id: 'deal-2' })]);
+    params.refreshCurrentDeals.mockResolvedValue([createDeal({ id: 'deal-2' })]);
     const { result } = renderHook(() => useDealActions(params));
 
     await act(async () => {
@@ -238,12 +235,10 @@ describe('useDealActions', () => {
     });
 
     expect(params.resetDealFilters).not.toHaveBeenCalled();
-    expect(params.refreshDealsWithSelection).toHaveBeenCalledWith(params.dealFilters, {
-      force: true,
-    });
-    expect(params.prependTransientDeal).toHaveBeenCalledWith(created);
+    expect(params.refreshCurrentDeals).toHaveBeenCalledWith();
+    expect(params.retainDeals).toHaveBeenCalledWith([created]);
     expect(params.selectDealById).toHaveBeenCalledWith(created.id);
-    expect(params.requestDealRowFocus).toHaveBeenCalledWith(created.id);
+    expect(params.requestDealRowFocus).not.toHaveBeenCalled();
   });
 
   it('не добавляет дубликат новой сделки, если она уже попала в отфильтрованную выдачу', async () => {
@@ -251,7 +246,7 @@ describe('useDealActions', () => {
     params.dealFilters = { search: 'сделка' };
     const created = createDeal({ id: 'deal-new' });
     createDealRequestMock.mockResolvedValue(created);
-    params.refreshDealsWithSelection.mockResolvedValue([created]);
+    params.refreshCurrentDeals.mockResolvedValue([created]);
     const { result } = renderHook(() => useDealActions(params));
 
     await act(async () => {
@@ -262,7 +257,8 @@ describe('useDealActions', () => {
       });
     });
 
-    expect(params.prependTransientDeal).not.toHaveBeenCalled();
+    expect(params.retainDeals).toHaveBeenCalledWith([created]);
+    expect(params.requestDealRowFocus).toHaveBeenCalledWith(created.id);
     expect(params.selectDealById).toHaveBeenCalledWith(created.id);
   });
 
@@ -277,11 +273,9 @@ describe('useDealActions', () => {
       await result.current.handleCloseDeal('deal-1', { reason: 'Успех', status: 'won' });
     });
 
-    expect(params.refreshDealsWithSelection).toHaveBeenCalledWith(params.dealFilters, {
-      force: true,
-    });
-    expect(params.updateAppData).toHaveBeenCalledTimes(1);
-    expect(params.updateAppData.mock.results[0].value).toEqual({ deals: [] });
+    expect(params.refreshCurrentDeals).toHaveBeenCalledWith();
+    expect(params.applyClosedDealToList).toHaveBeenCalledWith(closedDeal, params.dealFilters);
+    expect(params.retainDeals).toHaveBeenCalledWith([closedDeal]);
     expect(params.clearSelectedDealFocus).toHaveBeenCalledWith('deal-1');
   });
 
@@ -296,7 +290,8 @@ describe('useDealActions', () => {
       await result.current.handleCloseDeal('deal-1', { reason: 'Не договорились', status: 'lost' });
     });
 
-    expect(params.updateAppData.mock.results[0].value).toEqual({ deals: [closedDeal] });
+    expect(params.applyClosedDealToList).toHaveBeenCalledWith(closedDeal, params.dealFilters);
+    expect(params.retainDeals).toHaveBeenCalledWith([closedDeal]);
     expect(params.clearSelectedDealFocus).not.toHaveBeenCalled();
   });
 
@@ -304,7 +299,7 @@ describe('useDealActions', () => {
     const params = createParams();
     const refreshError = new Error('Сеть недоступна');
     closeDealMock.mockResolvedValue(createDeal({ status: 'won' }));
-    params.refreshDealsWithSelection.mockRejectedValue(refreshError);
+    params.refreshCurrentDeals.mockRejectedValue(refreshError);
     const { result } = renderHook(() => useDealActions(params));
 
     await act(async () => {
@@ -314,8 +309,52 @@ describe('useDealActions', () => {
       await Promise.resolve();
     });
 
-    expect(params.updateAppData.mock.results[0].value).toEqual({ deals: [] });
+    expect(params.applyClosedDealToList).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'won' }),
+      params.dealFilters,
+    );
     expect(params.clearSelectedDealFocus).toHaveBeenCalledWith('deal-1');
     expect(params.setError).not.toHaveBeenCalled();
+  });
+
+  it('применяет результат закрытия к фильтру, выбранному во время запроса', async () => {
+    const params = createParams();
+    const closedDeal = createDeal({ status: 'won' });
+    let finish!: (deal: Deal) => void;
+    closeDealMock.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    const { result, rerender } = renderHook(useDealActions, { initialProps: params });
+
+    const pending = result.current.handleCloseDeal('deal-1', { reason: 'Готово' });
+    rerender({ ...params, dealFilters: { executor: '2', show_closed: true } });
+    await act(async () => {
+      finish(closedDeal);
+      await pending;
+    });
+
+    expect(params.applyClosedDealToList).toHaveBeenCalledWith(closedDeal, {
+      executor: '2',
+      show_closed: true,
+    });
+    expect(params.clearSelectedDealFocus).not.toHaveBeenCalled();
+  });
+
+  it('отбрасывает результат закрытия сделки из завершённой сессии', async () => {
+    const params = createParams();
+    const session = new AbortController();
+    params.getDealsSessionSignal.mockReturnValue(session.signal);
+    let finish!: (deal: Deal) => void;
+    closeDealMock.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    const { result } = renderHook(useDealActions, { initialProps: params });
+
+    const pending = result.current.handleCloseDeal('deal-1', { reason: 'Готово' });
+    session.abort();
+    await act(async () => {
+      finish(createDeal({ status: 'won' }));
+      await pending;
+    });
+
+    expect(params.retainDeals).not.toHaveBeenCalled();
+    expect(params.applyClosedDealToList).not.toHaveBeenCalled();
+    expect(params.refreshCurrentDeals).not.toHaveBeenCalled();
   });
 });

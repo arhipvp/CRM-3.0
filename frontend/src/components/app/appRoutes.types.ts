@@ -3,6 +3,7 @@ import type { DealMailboxCreateResult, DealMailboxSyncResult } from '../../api/d
 import type { AddFinancialRecordFormValues } from '../../components/forms/AddFinancialRecordForm';
 import type { AddPaymentFormValues } from '../../components/forms/AddPaymentForm';
 import type { DealFormValues, PreselectedDealClient } from '../../components/forms/DealForm';
+import type { DealClientFilter } from '../views/dealsView/dealsListTypes';
 import type { AddTaskFormValues } from '../forms/AddTaskForm';
 import type {
   ActivityLog,
@@ -28,6 +29,7 @@ export type DealFocusRequest = { dealId: string; nonce: number };
 
 export interface AppRouteDataBundle {
   deals: Deal[];
+  dealsList: Deal[];
   clients: Client[];
   clientDuplicateHints: Record<string, ClientDuplicateHint>;
   policies: Policy[];
@@ -65,6 +67,7 @@ export interface AppRouteDealsActions {
   onUpdateDeal: (dealId: string, data: DealFormValues) => Promise<void>;
   onRefreshDeal?: (dealId: string) => Promise<void>;
   onRefreshDealsList?: () => Promise<void>;
+  onRetryDealsList?: () => Promise<void>;
   onPinDeal: (dealId: string) => Promise<void>;
   onUnpinDeal: (dealId: string) => Promise<void>;
   onPostponeDeal?: (dealId: string, data: DealFormValues) => Promise<void>;
@@ -182,6 +185,9 @@ export interface AppRouteFilterState {
   onDealShowClosedChange: (value: boolean) => void;
   dealOrdering?: string;
   onDealOrderingChange: (value: string | undefined) => void;
+  dealClientFilter: DealClientFilter | null;
+  onDealClientFilterChange: (client: DealClientFilter | null) => void;
+  dealsQueryKey: string;
 }
 
 export interface AppRouteLoadingState {
@@ -212,6 +218,8 @@ export interface AppRouteLoadingState {
   dealsTotalCount: number;
   isLoadingMoreDeals: boolean;
   isRefreshingDealsList?: boolean;
+  isDealsListLoading: boolean;
+  dealsListError: string | null;
   onLoadMorePolicies: () => Promise<void>;
   policiesHasMore: boolean;
   isLoadingMorePolicies: boolean;

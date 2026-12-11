@@ -30,6 +30,7 @@ describe('useAppRouteShell', () => {
     const bindings: AppRouteShellResult = {
       routeData: {
         deals: [],
+        dealsList: [],
         clients: [],
         policies: [],
         policiesList: [],
@@ -119,6 +120,9 @@ describe('useAppRouteShell', () => {
         onDealShowClosedChange: () => undefined,
         dealOrdering: undefined,
         onDealOrderingChange: () => undefined,
+        dealClientFilter: null,
+        onDealClientFilterChange: () => undefined,
+        dealsQueryKey: 'deals-default',
       },
       routeFinanceActions: {
         onAddPayment: async () => undefined,
@@ -138,6 +142,8 @@ describe('useAppRouteShell', () => {
         dealsHasMore: false,
         dealsTotalCount: 0,
         isLoadingMoreDeals: false,
+        isDealsListLoading: false,
+        dealsListError: null,
         onLoadMorePolicies: async () => undefined,
         policiesHasMore: false,
         isLoadingMorePolicies: false,

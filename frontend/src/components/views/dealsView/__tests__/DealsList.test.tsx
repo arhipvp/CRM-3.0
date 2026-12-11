@@ -1,8 +1,9 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { Deal, User } from '../../../../types';
+import type { Deal } from '../../../../types';
 import { DealsList } from '../DealsList';
+import type { DealsListProps } from '../dealsListTypes';
 
 const createDeal = (overrides: Partial<Deal> = {}): Deal => ({
   id: 'deal-1',
@@ -49,51 +50,45 @@ const mockTableHeight = (element: HTMLElement, height: number) => {
   });
 };
 
-const renderDealsList = (params?: {
-  selectedDeal?: Deal | null;
-  sortedDeals?: Deal[];
-  dealRowFocusRequest?: { dealId: string; nonce: number } | null;
-  dealSearch?: string;
-  onDealSearchSubmit?: (value?: string) => void;
-  onRefreshDealsList?: () => Promise<void>;
-  isRefreshingDealsList?: boolean;
-  onSelectDeal?: (dealId: string) => void;
-  onPinDeal?: (dealId: string) => Promise<void>;
-  onUnpinDeal?: (dealId: string) => Promise<void>;
-  currentUser?: User | null;
-}) => {
-  const selectedDeal = params?.selectedDeal ?? createDeal();
-  const sortedDeals = params?.sortedDeals ?? [selectedDeal];
-
-  return render(
-    <DealsList
-      sortedDeals={sortedDeals}
-      selectedDeal={selectedDeal}
-      dealRowFocusRequest={params?.dealRowFocusRequest ?? null}
-      dealSearch={params?.dealSearch ?? ''}
-      onDealSearchChange={vi.fn()}
-      onDealSearchSubmit={params?.onDealSearchSubmit ?? vi.fn()}
-      onRefreshDealsList={params?.onRefreshDealsList}
-      dealExecutorFilter="all"
-      onDealExecutorFilterChange={vi.fn()}
-      dealShowDeleted={false}
-      onDealShowDeletedChange={vi.fn()}
-      dealShowClosed={true}
-      onDealShowClosedChange={vi.fn()}
-      dealOrdering={undefined}
-      onDealOrderingChange={vi.fn()}
-      users={[]}
-      dealsHasMore={false}
-      dealsTotalCount={sortedDeals.length}
-      isLoadingMoreDeals={false}
-      isRefreshingDealsList={params?.isRefreshingDealsList ?? false}
-      onLoadMoreDeals={vi.fn().mockResolvedValue(undefined)}
-      onSelectDeal={params?.onSelectDeal ?? vi.fn()}
-      onPinDeal={params?.onPinDeal ?? vi.fn().mockResolvedValue(undefined)}
-      onUnpinDeal={params?.onUnpinDeal ?? vi.fn().mockResolvedValue(undefined)}
-      currentUser={params?.currentUser ?? null}
-    />,
-  );
+const renderDealsList = (params: Partial<DealsListProps> = {}) => {
+  const selectedDeal = params.selectedDeal === undefined ? createDeal() : params.selectedDeal;
+  const sortedDeals = params.sortedDeals ?? (selectedDeal ? [selectedDeal] : []);
+  let props: DealsListProps = {
+    sortedDeals,
+    selectedDeal,
+    dealSearch: '',
+    onDealSearchChange: vi.fn(),
+    onDealSearchSubmit: vi.fn(),
+    dealClientFilter: null,
+    onDealClientFilterChange: vi.fn(),
+    dealExecutorFilter: '',
+    onDealExecutorFilterChange: vi.fn(),
+    dealShowDeleted: false,
+    onDealShowDeletedChange: vi.fn(),
+    dealShowClosed: true,
+    onDealShowClosedChange: vi.fn(),
+    onDealOrderingChange: vi.fn(),
+    users: [],
+    dealsHasMore: false,
+    dealsTotalCount: sortedDeals.length,
+    dealsQueryKey: 'initial',
+    isDealsListLoading: false,
+    dealsListError: null,
+    isLoadingMoreDeals: false,
+    onLoadMoreDeals: vi.fn().mockResolvedValue(undefined),
+    onSelectDeal: vi.fn(),
+    onPinDeal: vi.fn().mockResolvedValue(undefined),
+    onUnpinDeal: vi.fn().mockResolvedValue(undefined),
+    currentUser: null,
+    ...params,
+  };
+  const view = render(<DealsList {...props} />);
+  return {
+    rerender(next: Partial<DealsListProps>) {
+      props = { ...props, ...next };
+      view.rerender(<DealsList {...props} />);
+    },
+  };
 };
 
 describe('DealsList dealRowFocusRequest', () => {
@@ -155,34 +150,7 @@ describe('DealsList dealRowFocusRequest', () => {
 
     expect(focusMock).toHaveBeenCalledTimes(1);
 
-    view.rerender(
-      <DealsList
-        sortedDeals={[selectedDeal]}
-        selectedDeal={selectedDeal}
-        dealRowFocusRequest={{ dealId: 'deal-1', nonce: 7 }}
-        dealSearch=""
-        onDealSearchChange={vi.fn()}
-        onDealSearchSubmit={vi.fn()}
-        dealExecutorFilter="all"
-        onDealExecutorFilterChange={vi.fn()}
-        dealShowDeleted={false}
-        onDealShowDeletedChange={vi.fn()}
-        dealShowClosed={true}
-        onDealShowClosedChange={vi.fn()}
-        dealOrdering={undefined}
-        onDealOrderingChange={vi.fn()}
-        users={[]}
-        dealsHasMore={false}
-        dealsTotalCount={1}
-        isLoadingMoreDeals={false}
-        isRefreshingDealsList={false}
-        onLoadMoreDeals={vi.fn().mockResolvedValue(undefined)}
-        onSelectDeal={vi.fn()}
-        onPinDeal={vi.fn().mockResolvedValue(undefined)}
-        onUnpinDeal={vi.fn().mockResolvedValue(undefined)}
-        currentUser={null}
-      />,
-    );
+    view.rerender({ dealRowFocusRequest: { dealId: 'deal-1', nonce: 7 } });
 
     expect(focusMock).toHaveBeenCalledTimes(1);
   });
@@ -198,29 +166,42 @@ describe('DealsList dealRowFocusRequest', () => {
     expect(onDealSearchSubmit).toHaveBeenCalledTimes(1);
   });
 
-  it('applies client search immediately by deals count click', () => {
+  it('filters active deals by the clicked client ID and exposes a clearable filter', () => {
+    const onDealClientFilterChange = vi.fn();
     const onDealSearchSubmit = vi.fn();
+    const onSelectDeal = vi.fn();
+    const clientName = 'Старостин Александр Викторович';
     const selectedDeal = createDeal({
       id: 'deal-with-client',
-      clientName: 'Старостин Александр Викторович',
+      clientName,
       clientActiveDealsCount: 2,
     });
 
-    renderDealsList({
+    const view = renderDealsList({
       selectedDeal,
-      sortedDeals: [selectedDeal],
+      sortedDeals: [
+        selectedDeal,
+        createDeal({ ...selectedDeal, id: 'same-name', clientId: 'client-2' }),
+      ],
       onDealSearchSubmit,
+      onDealClientFilterChange,
+      onSelectDeal,
     });
 
-    const counter = screen.getByRole('button', {
-      name: 'Показать все сделки клиента Старостин Александр Викторович',
+    const [, counter] = screen.getAllByRole('button', {
+      name: `Показать активные сделки клиента ${clientName}`,
     });
     expect(counter).toHaveTextContent('2');
-    expect(counter).not.toHaveTextContent('(2)');
     fireEvent.click(counter);
 
-    expect(onDealSearchSubmit).toHaveBeenCalledTimes(1);
-    expect(onDealSearchSubmit).toHaveBeenCalledWith('Старостин Александр Викторович');
+    const clientFilter = { id: 'client-2', name: clientName };
+    expect(onDealClientFilterChange).toHaveBeenCalledWith(clientFilter);
+    expect(onDealSearchSubmit).not.toHaveBeenCalled();
+    expect(onSelectDeal).not.toHaveBeenCalled();
+
+    view.rerender({ dealClientFilter: clientFilter });
+    fireEvent.click(screen.getByRole('button', { name: /Снять фильтр по клиенту Старостин/ }));
+    expect(onDealClientFilterChange).toHaveBeenLastCalledWith(null);
   });
 
   it('pins an available seller deal and renders the pin icon button', () => {
@@ -256,32 +237,7 @@ describe('DealsList dealRowFocusRequest', () => {
     const pinMarkup = screen.getByRole('button', { name: 'Закрепить сделку' }).innerHTML;
     const pinnedDeal = { ...unpinnedDeal, isPinned: true };
 
-    view.rerender(
-      <DealsList
-        sortedDeals={[pinnedDeal]}
-        selectedDeal={pinnedDeal}
-        dealSearch=""
-        onDealSearchChange={vi.fn()}
-        onDealSearchSubmit={vi.fn()}
-        dealExecutorFilter="all"
-        onDealExecutorFilterChange={vi.fn()}
-        dealShowDeleted={false}
-        onDealShowDeletedChange={vi.fn()}
-        dealShowClosed={true}
-        onDealShowClosedChange={vi.fn()}
-        dealOrdering={undefined}
-        onDealOrderingChange={vi.fn()}
-        users={[]}
-        dealsHasMore={false}
-        dealsTotalCount={1}
-        isLoadingMoreDeals={false}
-        onLoadMoreDeals={vi.fn().mockResolvedValue(undefined)}
-        onSelectDeal={vi.fn()}
-        onPinDeal={vi.fn().mockResolvedValue(undefined)}
-        onUnpinDeal={onUnpinDeal}
-        currentUser={currentUser}
-      />,
-    );
+    view.rerender({ sortedDeals: [pinnedDeal], selectedDeal: pinnedDeal });
 
     const unpinButton = screen.getByRole('button', { name: 'Открепить сделку' });
     expect(unpinButton).toHaveAttribute('title', 'Открепить');
@@ -333,6 +289,113 @@ describe('DealsList dealRowFocusRequest', () => {
     expect(screen.getByRole('button', { name: 'Обновляем сделки' })).toBeDisabled();
   });
 
+  it('shows loading and retry states and blocks pagination during refresh', () => {
+    const onRefreshDealsList = vi.fn().mockResolvedValue(undefined);
+    const onRetryDealsList = vi.fn().mockResolvedValue(undefined);
+    const onLoadMoreDeals = vi.fn().mockResolvedValue(undefined);
+    const view = renderDealsList({
+      selectedDeal: null,
+      sortedDeals: [],
+      dealsHasMore: true,
+      isDealsListLoading: true,
+      onRefreshDealsList,
+      onLoadMoreDeals,
+    });
+
+    expect(screen.getByRole('status')).toHaveTextContent('Загружаем сделки…');
+    const loadMore = screen.getByRole('button', { name: 'Показать ещё' });
+    expect(loadMore).toBeDisabled();
+    fireEvent.click(loadMore);
+    expect(onLoadMoreDeals).not.toHaveBeenCalled();
+
+    view.rerender({ isDealsListLoading: false, dealsListError: 'Не удалось загрузить сделки' });
+    expect(screen.getByRole('alert')).toHaveTextContent('Не удалось загрузить сделки');
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
+    expect(onRefreshDealsList).toHaveBeenCalledTimes(1);
+
+    view.rerender({ onRetryDealsList });
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
+    expect(onRetryDealsList).toHaveBeenCalledTimes(1);
+    expect(onRefreshDealsList).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows and toggles the server default sort and resets the deadline sort', () => {
+    const onDealOrderingChange = vi.fn();
+    const view = renderDealsList({ onDealOrderingChange });
+    const nextContact = screen.getByRole('button', { name: /Сортировать по следующему контакту/ });
+    const deadline = screen.getByRole('button', { name: /Сортировать по крайнему сроку/ });
+
+    expect(nextContact.closest('th')).toHaveAttribute('aria-sort', 'ascending');
+    expect(deadline.closest('th')).not.toHaveAttribute('aria-sort');
+    fireEvent.click(nextContact);
+    expect(onDealOrderingChange).toHaveBeenLastCalledWith('-next_contact_date');
+
+    view.rerender({ dealOrdering: '-next_contact_date' });
+    expect(nextContact.closest('th')).toHaveAttribute('aria-sort', 'descending');
+    fireEvent.click(nextContact);
+    expect(onDealOrderingChange).toHaveBeenLastCalledWith(undefined);
+    fireEvent.click(deadline);
+    expect(onDealOrderingChange).toHaveBeenLastCalledWith('expected_close');
+
+    view.rerender({ dealOrdering: 'expected_close' });
+    expect(deadline.closest('th')).toHaveAttribute('aria-sort', 'ascending');
+    fireEvent.click(deadline);
+    expect(onDealOrderingChange).toHaveBeenLastCalledWith('-expected_close');
+
+    view.rerender({ dealOrdering: '-expected_close' });
+    expect(deadline.closest('th')).toHaveAttribute('aria-sort', 'descending');
+    fireEvent.click(deadline);
+    expect(onDealOrderingChange).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it('returns to the top only when the applied query changes', () => {
+    const view = renderDealsList();
+    const tableScroll = screen.getByTestId('deals-list-scroll');
+    tableScroll.scrollTop = 160;
+
+    view.rerender({ dealSearch: 'Ввод без отправки' });
+    expect(tableScroll.scrollTop).toBe(160);
+    view.rerender({ dealsQueryKey: 'next-query' });
+    expect(tableScroll.scrollTop).toBe(0);
+  });
+
+  it('labels pins as a separate group without changing their relative order', () => {
+    renderDealsList({
+      sortedDeals: [
+        createDeal({ id: 'pin-1', title: 'Pinned Z', isPinned: true }),
+        createDeal({ id: 'pin-2', title: 'Pinned A', isPinned: true }),
+        createDeal({ id: 'regular', title: 'Regular' }),
+      ],
+      dealsTotalCount: 19,
+    });
+
+    expect(screen.getByRole('status')).toHaveTextContent('Загружено 3 из 19');
+    expect(
+      screen
+        .getAllByRole('row')
+        .slice(1)
+        .map((row) => row.firstElementChild?.textContent),
+    ).toEqual(['Закреплённые', 'Pinned Z', 'Pinned A', 'Остальные сделки', 'Regular']);
+  });
+
+  it('marks closed and deleted rows and gives their deadlines neutral styling', () => {
+    renderDealsList({
+      sortedDeals: [
+        createDeal({
+          status: 'lost',
+          deletedAt: '2026-01-03T00:00:00Z',
+          expectedClose: '2026-01-01',
+        }),
+      ],
+    });
+
+    expect(screen.getByRole('checkbox', { name: 'Включать закрытые' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Включать удалённые' })).not.toBeChecked();
+    expect(screen.getByText('Закрыта (проигрыш)')).toBeInTheDocument();
+    expect(screen.getByText(/^Удалена:/)).toBeInTheDocument();
+    expect(screen.getByText('01.01.2026')).toHaveClass('bg-slate-100', 'text-slate-600');
+  });
+
   it('selects deal from the mobile card list', () => {
     mockMatchMedia(false);
     const onSelectDeal = vi.fn();
@@ -348,6 +411,23 @@ describe('DealsList dealRowFocusRequest', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Открыть сделку Mobile Deal' }));
 
     expect(onSelectDeal).toHaveBeenCalledWith('mobile-deal');
+  });
+
+  it('provides sort and client actions independently of opening the mobile card', () => {
+    mockMatchMedia(false);
+    const onSelectDeal = vi.fn();
+    const onDealClientFilterChange = vi.fn();
+    const deal = createDeal({ clientName: 'Клиент', clientActiveDealsCount: 1 });
+    renderDealsList({ sortedDeals: [deal], onSelectDeal, onDealClientFilterChange });
+
+    expect(screen.getByRole('button', { name: /Сортировать по крайнему сроку/ })).toBeEnabled();
+    const clientButton = screen.getByRole('button', {
+      name: 'Показать активные сделки клиента Клиент',
+    });
+    expect(clientButton.parentElement?.closest('button')).toBeNull();
+    fireEvent.click(clientButton);
+    expect(onDealClientFilterChange).toHaveBeenCalledWith({ id: 'client-1', name: 'Клиент' });
+    expect(onSelectDeal).not.toHaveBeenCalled();
   });
 
   it('uses compact default height for the desktop deals table', () => {

@@ -17,6 +17,7 @@ import {
   fetchTasksWithPagination,
   fetchUsers,
 } from '../../api';
+import type { Deal } from '../../types';
 
 vi.mock('../../api', () => ({
   DEFAULT_TASKS_API_ORDERING: '-priority,created_at',
@@ -54,28 +55,31 @@ const deferred = <T>() => {
 };
 const mockedFetchUsers = vi.mocked(fetchUsers);
 
+const createDeal = (id: string, overrides: Partial<Deal> = {}): Deal => ({
+  id,
+  title: `Deal ${id}`,
+  clientId: 'client-1',
+  status: 'open',
+  createdAt: '2026-01-01T00:00:00Z',
+  quotes: [],
+  documents: [],
+  ...overrides,
+});
+
+const dealPage = (results: Deal[], count: number, next: string | null = null) => ({
+  count,
+  next,
+  previous: null,
+  results,
+});
+
 beforeEach(() => {
   vi.resetAllMocks();
   mockedFetchClients.mockResolvedValue({ count: 0, next: null, previous: null, results: [] });
   mockedFetchUsers.mockResolvedValue([]);
   mockedFetchAllUnpaidStatements.mockResolvedValue([]);
   mockedFetchSalesChannels.mockResolvedValue([]);
-  mockedFetchDealsWithPagination.mockResolvedValue({
-    count: 1,
-    next: null,
-    previous: null,
-    results: [
-      {
-        id: 'deal-1',
-        title: 'Deal',
-        clientId: 'client-1',
-        status: 'open',
-        createdAt: '2026-01-01T00:00:00Z',
-        quotes: [],
-        documents: [],
-      },
-    ],
-  });
+  mockedFetchDealsWithPagination.mockResolvedValue(dealPage([createDeal('deal-1')], 1));
   mockedFetchPaymentsWithPagination.mockResolvedValue({
     count: 0,
     next: null,
@@ -125,93 +129,51 @@ describe('buildDealsCacheKey', () => {
 });
 
 describe('useAppData loading strategy', () => {
-  it('removes a transient deal during the next strict list refresh', async () => {
+  it('keeps an out-of-filter card accessible without adding it to the list', async () => {
     const { result } = renderHook(() => useAppData());
+    const filters = { executor: 'executor-a' };
+    const card = createDeal('deal-outside-list', { executor: 'executor-b' });
 
     await act(async () => {
-      await result.current.refreshDeals();
+      await result.current.refreshDeals(filters);
     });
-
-    const transientDeal = {
-      id: 'deal-transient',
-      title: 'Новая сделка вне фильтра',
-      clientId: 'client-2',
-      status: 'open' as const,
-      createdAt: '2026-01-02T00:00:00Z',
-      quotes: [],
-      documents: [],
-    };
     act(() => {
-      result.current.prependTransientDeal(transientDeal);
+      result.current.retainDeals([card]);
     });
-    expect(result.current.dataState.deals.map((deal) => deal.id)).toEqual([
-      'deal-transient',
-      'deal-1',
-    ]);
+
+    expect(result.current.dataState.deals).toContainEqual(card);
+    expect(result.current.dealsList.map((deal) => deal.id)).toEqual(['deal-1']);
+    expect(result.current.dealsTotalCount).toBe(1);
 
     await act(async () => {
-      await result.current.refreshDeals(undefined, { force: true });
+      await result.current.refreshDeals(filters, { force: true });
     });
 
-    expect(result.current.dataState.deals.map((deal) => deal.id)).toEqual(['deal-1']);
+    expect(result.current.dataState.deals).toContainEqual(card);
+    expect(result.current.dealsList.map((deal) => deal.id)).toEqual(['deal-1']);
   });
 
-  it('excludes a transient deal when loading the next page', async () => {
+  it('keeps out-of-filter cards out of appended results', async () => {
     mockedFetchDealsWithPagination
-      .mockResolvedValueOnce({
-        count: 2,
-        next: '/deals/?page=2',
-        previous: null,
-        results: [
-          {
-            id: 'deal-1',
-            title: 'Deal',
-            clientId: 'client-1',
-            status: 'open',
-            createdAt: '2026-01-01T00:00:00Z',
-            quotes: [],
-            documents: [],
-          },
-        ],
-      })
-      .mockResolvedValueOnce({
-        count: 2,
-        next: null,
-        previous: '/deals/?page=1',
-        results: [
-          {
-            id: 'deal-2',
-            title: 'Вторая сделка',
-            clientId: 'client-2',
-            status: 'open',
-            createdAt: '2026-01-02T00:00:00Z',
-            quotes: [],
-            documents: [],
-          },
-        ],
-      });
+      .mockResolvedValueOnce(dealPage([createDeal('deal-1')], 2, '/deals/?page=2'))
+      .mockResolvedValueOnce(dealPage([createDeal('deal-2')], 2));
     const { result } = renderHook(() => useAppData());
+    const card = createDeal('deal-outside-list', { status: 'won' });
 
     await act(async () => {
       await result.current.refreshDeals();
     });
     act(() => {
-      result.current.prependTransientDeal({
-        id: 'deal-transient',
-        title: 'Новая сделка вне фильтра',
-        clientId: 'client-3',
-        status: 'open',
-        createdAt: '2026-01-03T00:00:00Z',
-        quotes: [],
-        documents: [],
-      });
+      result.current.retainDeals([card]);
     });
 
     await act(async () => {
       await result.current.loadMoreDeals();
     });
 
-    expect(result.current.dataState.deals.map((deal) => deal.id)).toEqual(['deal-1', 'deal-2']);
+    expect(result.current.dataState.deals).toContainEqual(card);
+    expect(result.current.dealsList.map((deal) => deal.id)).toEqual(['deal-1', 'deal-2']);
+    expect(result.current.dealsTotalCount).toBe(2);
   });
 
   it('deduplicates client detail loading and keeps hydrated clients across reference refreshes', async () => {
@@ -264,88 +226,51 @@ describe('useAppData loading strategy', () => {
     ]);
   });
 
-  it('preserves loaded deals count when refreshing with preserveLoadedCount', async () => {
-    const createDeal = (index: number) => ({
-      id: `deal-${index}`,
-      title: `Deal ${index}`,
-      clientId: 'client-1',
-      status: 'open' as const,
-      createdAt: `2026-01-${String(Math.min(index, 28)).padStart(2, '0')}T00:00:00Z`,
-      quotes: [],
-      documents: [],
-    });
-    const createDeals = (from: number, to: number) =>
-      Array.from({ length: to - from + 1 }, (_, offset) => createDeal(from + offset));
+  it.each([false, true])(
+    'preserves two pages after closing with show_closed=%s',
+    async (showClosed) => {
+      let eligibleDeals = Array.from({ length: 60 }, (_, index) => createDeal(`deal-${index}`));
+      const closedDeal = createDeal(eligibleDeals[0].id, { status: 'won' });
+      mockedFetchDealsWithPagination.mockImplementation(async ({ page = 1, page_size = 20 } = {}) =>
+        dealPage(
+          eligibleDeals.slice((page - 1) * page_size, page * page_size),
+          eligibleDeals.length,
+          page < 3 ? `/deals/?page=${page + 1}` : null,
+        ),
+      );
+      const { result } = renderHook(() => useAppData());
+      const filters = { executor: 'executor-a', ...(showClosed ? { show_closed: true } : {}) };
 
-    mockedFetchDealsWithPagination
-      .mockResolvedValueOnce({
-        count: 60,
-        next: '/deals/?page=2',
-        previous: null,
-        results: createDeals(1, 20),
-      })
-      .mockResolvedValueOnce({
-        count: 60,
-        next: '/deals/?page=3',
-        previous: null,
-        results: createDeals(21, 40),
-      })
-      .mockResolvedValueOnce({
-        count: 60,
-        next: '/deals/?page=2',
-        previous: null,
-        results: createDeals(1, 40),
-      })
-      .mockResolvedValueOnce({
-        count: 60,
-        next: null,
-        previous: null,
-        results: createDeals(41, 60),
+      await act(async () => {
+        await result.current.refreshDeals(filters);
+      });
+      await act(async () => {
+        await result.current.loadMoreDeals();
+      });
+      expect(result.current.dealsList).toEqual(eligibleDeals.slice(0, 40));
+
+      act(() => result.current.applyClosedDealToList(closedDeal, filters));
+
+      const expectedCount = showClosed ? 60 : 59;
+      expect(result.current.dealsList).toHaveLength(showClosed ? 40 : 39);
+      expect(result.current.dealsList.find((deal) => deal.id === closedDeal.id)).toEqual(
+        showClosed ? closedDeal : undefined,
+      );
+      expect(result.current.dealsTotalCount).toBe(expectedCount);
+
+      eligibleDeals = showClosed ? [closedDeal, ...eligibleDeals.slice(1)] : eligibleDeals.slice(1);
+      await act(async () => {
+        await result.current.refreshDeals(filters, { force: true });
       });
 
-    const { result } = renderHook(() => useAppData());
-
-    await act(async () => {
-      await result.current.refreshDeals();
-    });
-    await act(async () => {
-      await result.current.loadMoreDeals();
-    });
-
-    expect(result.current.dataState.deals).toHaveLength(40);
-
-    await act(async () => {
-      await result.current.refreshDeals(undefined, { force: true, preserveLoadedCount: true });
-    });
-
-    expect(mockedFetchDealsWithPagination).toHaveBeenNthCalledWith(
-      3,
-      {
-        ordering: 'next_contact_date',
-        include: 'client_active_deals_count',
-        page: 1,
-        page_size: 40,
-      },
-      expect.objectContaining({ embed: 'none', signal: expect.any(AbortSignal) }),
-    );
-    expect(result.current.dataState.deals).toHaveLength(40);
-
-    await act(async () => {
-      await result.current.loadMoreDeals();
-    });
-
-    expect(mockedFetchDealsWithPagination).toHaveBeenNthCalledWith(
-      4,
-      {
-        ordering: 'next_contact_date',
-        include: 'client_active_deals_count',
-        page: 3,
-        page_size: 20,
-      },
-      { embed: 'none' },
-    );
-    expect(result.current.dataState.deals).toHaveLength(60);
-  });
+      expect(result.current.dealsList).toEqual(eligibleDeals.slice(0, 40));
+      expect(result.current.dealsTotalCount).toBe(expectedCount);
+      expect(result.current.dealsHasMore).toBe(true);
+      expect(mockedFetchDealsWithPagination.mock.calls.map(([query]) => query)).toEqual(
+        [1, 2, 1, 2].map((page) => expect.objectContaining({ ...filters, page, page_size: 20 })),
+      );
+    },
+  );
 
   it('loads page two after pinned deals without skipping regular deals', async () => {
     const pinnedDeals = Array.from({ length: 25 }, (_, index) => ({
@@ -400,59 +325,26 @@ describe('useAppData loading strategy', () => {
         page: 2,
         page_size: 20,
       },
-      { embed: 'none' },
+      expect.objectContaining({ embed: 'none', signal: expect.any(AbortSignal) }),
     );
-    expect(result.current.dataState.deals).toHaveLength(65);
+    expect(result.current.dealsList).toEqual([...pinnedDeals, ...regularDeals]);
   });
 
-  it('preserves the displayed count when refreshing a list with pinned deals', async () => {
-    const pinnedDeals = Array.from({ length: 2 }, (_, index) => ({
-      id: `pinned-refresh-${index}`,
-      title: `Pinned refresh ${index}`,
-      clientId: 'client-1',
-      status: 'open' as const,
-      isPinned: true,
-      createdAt: `2026-02-${String(index + 1).padStart(2, '0')}T00:00:00Z`,
-      quotes: [],
-      documents: [],
-    }));
-    const regularDeals = Array.from({ length: 60 }, (_, index) => ({
-      id: `regular-refresh-${index}`,
-      title: `Regular refresh ${index}`,
-      clientId: 'client-1',
-      status: 'open' as const,
-      isPinned: false,
-      createdAt: `2026-03-${String(index + 1).padStart(2, '0')}T00:00:00Z`,
-      quotes: [],
-      documents: [],
-    }));
-
-    mockedFetchDealsWithPagination
-      .mockResolvedValueOnce({
-        count: 62,
-        next: '/deals/?page=2',
-        previous: null,
-        results: [...pinnedDeals, ...regularDeals.slice(0, 20)],
-      })
-      .mockResolvedValueOnce({
-        count: 62,
-        next: '/deals/?page=3',
-        previous: '/deals/?page=1',
-        results: regularDeals.slice(20, 40),
-      })
-      .mockResolvedValueOnce({
-        count: 62,
-        next: '/deals/?page=2',
-        previous: null,
-        results: [...pinnedDeals, ...regularDeals.slice(0, 40)],
-      })
-      .mockResolvedValueOnce({
-        count: 62,
-        next: null,
-        previous: '/deals/?page=2',
-        results: regularDeals.slice(40),
-      });
-
+  it('refreshes 60 regular deals plus pins and continues from the next unseen page', async () => {
+    const pinned = [
+      createDeal('pinned-second', { isPinned: true }),
+      createDeal('pinned-first', { isPinned: true }),
+    ];
+    let regular = Array.from({ length: 80 }, (_, index) => createDeal(`regular-${index}`));
+    mockedFetchDealsWithPagination.mockImplementation(async ({ page = 1, page_size = 20 } = {}) => {
+      const size = Math.min(page_size, 50);
+      const rows = regular.slice((page - 1) * size, page * size);
+      return dealPage(
+        page === 1 ? [...pinned, ...rows] : rows,
+        pinned.length + regular.length,
+        page * size < regular.length ? `https://crm.example/api/v1/deals/?page=${page + 1}` : null,
+      );
+    });
     const { result } = renderHook(() => useAppData());
 
     await act(async () => {
@@ -461,32 +353,227 @@ describe('useAppData loading strategy', () => {
     await act(async () => {
       await result.current.loadMoreDeals();
     });
+    await act(async () => {
+      await result.current.loadMoreDeals();
+    });
+    expect(result.current.dealsList).toEqual([...pinned, ...regular.slice(0, 60)]);
 
-    expect(result.current.dataState.deals).toHaveLength(42);
-
+    regular = [...regular.slice(1), regular[0]];
     await act(async () => {
       await result.current.refreshDeals(undefined, { force: true, preserveLoadedCount: true });
     });
-
-    expect(mockedFetchDealsWithPagination).toHaveBeenNthCalledWith(
-      3,
-      {
-        ordering: 'next_contact_date',
-        include: 'client_active_deals_count',
-        page: 1,
-        page_size: 40,
-      },
-      expect.objectContaining({ embed: 'none', signal: expect.any(AbortSignal) }),
-    );
-    expect(result.current.dataState.deals).toHaveLength(42);
-    expect(new Set(result.current.dataState.deals.map((deal) => deal.id)).size).toBe(42);
+    expect(result.current.dealsList).toEqual([...pinned, ...regular.slice(0, 60)]);
 
     await act(async () => {
       await result.current.loadMoreDeals();
     });
 
-    expect(result.current.dataState.deals).toHaveLength(62);
-    expect(new Set(result.current.dataState.deals.map((deal) => deal.id)).size).toBe(62);
+    expect(result.current.dealsList).toEqual([...pinned, ...regular]);
+    expect(result.current.dealsHasMore).toBe(false);
+    expect(mockedFetchDealsWithPagination.mock.calls.map(([filters]) => filters?.page)).toEqual([
+      1, 2, 3, 1, 2, 3, 4,
+    ]);
+    expect(
+      mockedFetchDealsWithPagination.mock.calls.every(([filters]) => filters?.page_size === 20),
+    ).toBe(true);
+  });
+
+  it.each(['success', 'failure'] as const)(
+    'can load more under a new filter while the cancelled request completes with %s',
+    async (outcome) => {
+      const oldPage = deferred<ReturnType<typeof dealPage>>();
+      const firstMatch = createDeal('filtered-first');
+      const lastMatch = createDeal('filtered-second');
+      mockedFetchDealsWithPagination
+        .mockResolvedValueOnce(dealPage([createDeal('old-first')], 99, '/deals/?page=2'))
+        .mockReturnValueOnce(oldPage.promise)
+        .mockResolvedValueOnce(dealPage([firstMatch], 2, '/deals/?page=2'))
+        .mockResolvedValueOnce(dealPage([lastMatch], 2));
+      const { result } = renderHook(() => useAppData());
+
+      await act(async () => {
+        await result.current.refreshDeals();
+      });
+      let oldLoad!: Promise<void>;
+      act(() => {
+        oldLoad = result.current.loadMoreDeals();
+      });
+      const oldSignal = mockedFetchDealsWithPagination.mock.calls[1][1]?.signal;
+      expect(result.current.isLoadingMoreDeals).toBe(true);
+
+      await act(async () => {
+        await result.current.refreshDeals({ search: 'new filter' });
+      });
+
+      expect(oldSignal?.aborted).toBe(true);
+      expect(result.current.isLoadingMoreDeals).toBe(false);
+      expect(result.current.dealsList).toEqual([firstMatch]);
+
+      await act(async () => {
+        await result.current.loadMoreDeals();
+        if (outcome === 'success') {
+          oldPage.resolve(dealPage([createDeal('old-second')], 99, '/deals/?page=3'));
+        } else {
+          oldPage.reject(new Error('Previous filter request failed'));
+        }
+        await oldLoad;
+      });
+
+      expect(result.current.dealsList).toEqual([firstMatch, lastMatch]);
+      expect(result.current.dealsTotalCount).toBe(2);
+      expect(result.current.dealsHasMore).toBe(false);
+      expect(result.current.dealsListError).toBeNull();
+      expect(result.current.error).toBeNull();
+    },
+  );
+
+  it('blocks load more before the new filter has its first page', async () => {
+    const newPage = deferred<ReturnType<typeof dealPage>>();
+    const firstMatch = createDeal('filtered-first');
+    const lastMatch = createDeal('filtered-second');
+    mockedFetchDealsWithPagination
+      .mockResolvedValueOnce(dealPage([createDeal('old-first')], 99, '/deals/?page=2'))
+      .mockReturnValueOnce(newPage.promise)
+      .mockResolvedValueOnce(dealPage([lastMatch], 2));
+    const { result } = renderHook(() => useAppData());
+
+    await act(async () => {
+      await result.current.refreshDeals();
+    });
+    let filtering!: Promise<unknown>;
+    act(() => {
+      filtering = result.current.refreshDeals({ search: 'new filter' });
+    });
+    expect(result.current.isDealsListLoading).toBe(true);
+
+    await act(async () => {
+      await result.current.loadMoreDeals();
+    });
+
+    expect(mockedFetchDealsWithPagination).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      newPage.resolve(dealPage([firstMatch], 2, '/deals/?page=2'));
+      await filtering;
+    });
+    await act(async () => {
+      await result.current.loadMoreDeals();
+    });
+
+    expect(mockedFetchDealsWithPagination).toHaveBeenLastCalledWith(
+      expect.objectContaining({ search: 'new filter', page: 2, page_size: 20 }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(result.current.isDealsListLoading).toBe(false);
+    expect(result.current.dealsList).toEqual([firstMatch, lastMatch]);
+  });
+
+  it('starts on page one when returning to a previously loaded filter', async () => {
+    const filterA = { executor: 'executor-a' };
+    const filterB = { executor: 'executor-b' };
+    const updatedFirst = createDeal('updated-first-a');
+    mockedFetchDealsWithPagination
+      .mockResolvedValueOnce(dealPage([createDeal('first-a')], 2, '/deals/?page=2'))
+      .mockResolvedValueOnce(dealPage([createDeal('second-a')], 2))
+      .mockResolvedValueOnce(dealPage([createDeal('first-b')], 1))
+      .mockResolvedValueOnce(dealPage([updatedFirst], 2, '/deals/?page=2'));
+    const { result } = renderHook(() => useAppData());
+
+    await act(async () => {
+      await result.current.refreshDeals(filterA);
+    });
+    await act(async () => {
+      await result.current.loadMoreDeals();
+    });
+    expect(result.current.dealsList).toHaveLength(2);
+
+    await act(async () => {
+      await result.current.refreshDeals(filterB);
+    });
+    await act(async () => {
+      await result.current.refreshDeals(filterA);
+    });
+
+    expect(result.current.dealsList).toEqual([updatedFirst]);
+    expect(result.current.dealsHasMore).toBe(true);
+    expect(mockedFetchDealsWithPagination.mock.calls.map(([query]) => query)).toEqual([
+      expect.objectContaining({ ...filterA, page: 1 }),
+      expect.objectContaining({ ...filterA, page: 2 }),
+      expect.objectContaining({ ...filterB, page: 1 }),
+      expect.objectContaining({ ...filterA, page: 1 }),
+    ]);
+  });
+
+  it('retries the same continuation after a network failure and avoids duplicate rows', async () => {
+    const first = createDeal('deal-1');
+    const second = createDeal('deal-2');
+    mockedFetchDealsWithPagination
+      .mockResolvedValueOnce(dealPage([first], 2, '/deals/?page=3'))
+      .mockRejectedValueOnce(new Error('Connection interrupted'))
+      .mockResolvedValueOnce(dealPage([first, second], 2));
+    const { result } = renderHook(() => useAppData());
+
+    await act(async () => {
+      await result.current.refreshDeals();
+    });
+    await act(async () => {
+      await result.current.loadMoreDeals();
+    });
+    expect(result.current.isLoadingMoreDeals).toBe(false);
+    expect(result.current.dealsList).toEqual([first]);
+    expect(result.current.dealsHasMore).toBe(true);
+    expect(result.current.dealsListError).toContain('Connection interrupted');
+
+    await act(async () => {
+      await result.current.loadMoreDeals();
+    });
+
+    expect(result.current.dealsList).toEqual([first, second]);
+    expect(result.current.dealsHasMore).toBe(false);
+    expect(result.current.dealsListError).toBeNull();
+    expect(mockedFetchDealsWithPagination.mock.calls.map(([filters]) => filters?.page)).toEqual([
+      1, 3, 3,
+    ]);
+  });
+
+  it('keeps the previous complete list if reloading its second page fails', async () => {
+    const first = createDeal('deal-1');
+    const second = createDeal('deal-2');
+    const nextFirst = createDeal('deal-3');
+    const nextSecond = createDeal('deal-4');
+    const failedPage = deferred<ReturnType<typeof dealPage>>();
+    mockedFetchDealsWithPagination
+      .mockResolvedValueOnce(dealPage([first], 2, '/deals/?page=2'))
+      .mockResolvedValueOnce(dealPage([second], 2))
+      .mockResolvedValueOnce(dealPage([nextFirst], 2, '/deals/?page=2'))
+      .mockReturnValueOnce(failedPage.promise)
+      .mockResolvedValueOnce(dealPage([nextFirst], 2, '/deals/?page=2'))
+      .mockResolvedValueOnce(dealPage([nextSecond], 2));
+    const { result } = renderHook(() => useAppData());
+
+    await act(async () => {
+      await result.current.refreshDeals();
+    });
+    await act(async () => {
+      await result.current.loadMoreDeals();
+    });
+    let refresh!: Promise<Deal[]>;
+    await act(async () => {
+      refresh = result.current.refreshDeals(undefined, { force: true });
+    });
+    expect(result.current.dealsList).toEqual([first, second]);
+
+    await act(async () => {
+      failedPage.reject(new Error('Connection interrupted'));
+      await expect(refresh).rejects.toThrow('Connection interrupted');
+    });
+    expect(result.current.dealsList).toEqual([first, second]);
+    expect(result.current.dealsListError).toContain('Connection interrupted');
+
+    await act(async () => {
+      await result.current.refreshDeals(undefined, { force: true });
+    });
+    expect(result.current.dealsList).toEqual([nextFirst, nextSecond]);
+    expect(result.current.dealsListError).toBeNull();
   });
 
   it('loadData requests only deals on startup', async () => {

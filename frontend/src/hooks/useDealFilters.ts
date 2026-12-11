@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 
 import type { FilterParams } from '../api';
+import type { Client } from '../types';
 
 export const useDealFilters = () => {
   const [dealSearchInput, setDealSearchInput] = useState('');
@@ -9,46 +10,31 @@ export const useDealFilters = () => {
   const [dealShowDeleted, setDealShowDeletedState] = useState(false);
   const [dealShowClosed, setDealShowClosedState] = useState(false);
   const [dealOrdering, setDealOrderingState] = useState<string | undefined>(undefined);
-  const [dealClientFilter, setDealClientFilter] = useState('');
+  const [dealClientFilter, setDealClientFilter] = useState<Pick<Client, 'id' | 'name'> | null>(
+    null,
+  );
 
   const applyDealSearch = (nextSearch?: string) => {
     const rawValue = nextSearch ?? dealSearchInput;
-    setDealClientFilter('');
     if (nextSearch !== undefined) {
       setDealSearchInput(rawValue);
     }
     setDealSearchApplied(rawValue.trim());
   };
 
-  const setDealExecutorFilter = (value: string) => {
-    setDealClientFilter('');
-    setDealExecutorFilterState(value);
-  };
-
-  const setDealShowDeleted = (value: boolean) => {
-    setDealClientFilter('');
-    setDealShowDeletedState(value);
-  };
-
-  const setDealShowClosed = (value: boolean) => {
-    setDealClientFilter('');
-    setDealShowClosedState(value);
-  };
-
-  const setDealOrdering = (value: string | undefined) => {
-    setDealClientFilter('');
-    setDealOrderingState(value);
-  };
-
-  const showClientDeals = (clientId: string) => {
+  const showClientDeals = (
+    client: Pick<Client, 'id' | 'name'>,
+    options?: { includeClosed?: boolean },
+  ) => {
     setDealSearchInput('');
     setDealSearchApplied('');
     setDealExecutorFilterState('');
     setDealShowDeletedState(false);
-    setDealShowClosedState(true);
-    setDealOrderingState(undefined);
-    setDealClientFilter(clientId);
+    setDealShowClosedState(options?.includeClosed ?? false);
+    setDealClientFilter(client);
   };
+
+  const clearDealClientFilter = () => setDealClientFilter(null);
 
   const resetDealFilters = () => {
     setDealSearchInput('');
@@ -57,7 +43,7 @@ export const useDealFilters = () => {
     setDealShowDeletedState(false);
     setDealShowClosedState(false);
     setDealOrderingState(undefined);
-    setDealClientFilter('');
+    setDealClientFilter(null);
   };
 
   const filters = useMemo<FilterParams>(() => {
@@ -78,7 +64,7 @@ export const useDealFilters = () => {
       result.ordering = dealOrdering;
     }
     if (dealClientFilter) {
-      result.client = dealClientFilter;
+      result.client = dealClientFilter.id;
     }
     return result;
   }, [
@@ -95,14 +81,16 @@ export const useDealFilters = () => {
     setDealSearchInput,
     applyDealSearch,
     dealExecutorFilter,
-    setDealExecutorFilter,
+    setDealExecutorFilter: setDealExecutorFilterState,
     dealShowDeleted,
-    setDealShowDeleted,
+    setDealShowDeleted: setDealShowDeletedState,
     dealShowClosed,
-    setDealShowClosed,
+    setDealShowClosed: setDealShowClosedState,
     dealOrdering,
-    setDealOrdering,
+    setDealOrdering: setDealOrderingState,
+    dealClientFilter,
     showClientDeals,
+    clearDealClientFilter,
     resetDealFilters,
     filters,
   };

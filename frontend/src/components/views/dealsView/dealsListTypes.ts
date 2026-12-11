@@ -1,5 +1,10 @@
 import type { Client, ClientDuplicateHint, Deal, User } from '../../../types';
 
+export interface DealClientFilter {
+  id: string;
+  name: string;
+}
+
 export interface DealsListProps {
   sortedDeals: Deal[];
   selectedDeal: Deal | null;
@@ -8,6 +13,9 @@ export interface DealsListProps {
   onDealSearchChange: (value: string) => void;
   onDealSearchSubmit: (value?: string) => void;
   onRefreshDealsList?: () => Promise<void>;
+  onRetryDealsList?: () => Promise<void>;
+  dealClientFilter: DealClientFilter | null;
+  onDealClientFilterChange: (client: DealClientFilter | null) => void;
   dealExecutorFilter: string;
   onDealExecutorFilterChange: (value: string) => void;
   dealShowDeleted: boolean;
@@ -19,6 +27,9 @@ export interface DealsListProps {
   users: User[];
   dealsHasMore: boolean;
   dealsTotalCount: number;
+  dealsQueryKey: string;
+  isDealsListLoading: boolean;
+  dealsListError: string | null;
   isLoadingMoreDeals: boolean;
   isRefreshingDealsList?: boolean;
   onLoadMoreDeals: () => Promise<void>;

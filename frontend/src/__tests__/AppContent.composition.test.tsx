@@ -13,6 +13,7 @@ const authState = vi.hoisted(() => ({
 
 const appDataState = vi.hoisted(() => ({
   isLoading: false,
+  dealsQueryKey: 'deals-default',
 }));
 
 const bootstrapState = vi.hoisted(() => ({
@@ -33,6 +34,7 @@ vi.mock('../hooks/useConfirm', () => ({
 }));
 
 vi.mock('../hooks/useAppData', () => ({
+  getDealsQueryKey: () => appDataState.dealsQueryKey,
   useAppData: () => ({
     dataState: {
       clients: [],
@@ -51,17 +53,25 @@ vi.mock('../hooks/useAppData', () => ({
     ensureReferenceData: vi.fn(),
     ensureClientLoaded: vi.fn().mockResolvedValue(null),
     ensureTasksLoaded: vi.fn(),
-    refreshDeals: vi.fn(),
+    refreshDeals: vi.fn().mockResolvedValue([]),
+    retainDeals: vi.fn(),
+    applyClosedDealToList: vi.fn(),
     invalidateDealsCache: vi.fn(),
     refreshPolicies: vi.fn(),
     refreshPoliciesList: vi.fn(),
     updateAppData: vi.fn(),
     setAppData: vi.fn(),
+    resetDealsList: vi.fn(),
     resetPoliciesState: vi.fn(),
     resetPoliciesListState: vi.fn(),
     loadMoreDeals: vi.fn(),
     dealsHasMore: false,
     dealsTotalCount: 0,
+    dealsList: [],
+    dealsListKey: appDataState.dealsQueryKey,
+    dealsListStatusKey: appDataState.dealsQueryKey,
+    isDealsListLoading: false,
+    dealsListError: null,
     policiesList: [],
     loadMorePolicies: vi.fn(),
     policiesHasMore: false,
@@ -134,6 +144,10 @@ vi.mock('../hooks/useDealFilters', () => ({
     setDealShowClosed: vi.fn(),
     dealOrdering: undefined,
     setDealOrdering: vi.fn(),
+    dealClientFilter: null,
+    showClientDeals: vi.fn(),
+    clearDealClientFilter: vi.fn(),
+    resetDealFilters: vi.fn(),
     filters: {},
   }),
 }));
@@ -194,7 +208,8 @@ vi.mock('../hooks/appContent/useDealDetailsData', () => ({
     invalidateDealQuotesCache: vi.fn(),
     invalidateDealPoliciesCache: vi.fn(),
     cacheDealQuotes: vi.fn(),
-    refreshDealsWithSelection: vi.fn(),
+    refreshFilteredDeals: vi.fn().mockResolvedValue([]),
+    refreshCurrentDeals: vi.fn().mockResolvedValue([]),
     syncDealsByIds: vi.fn(),
     handleSelectDeal: vi.fn(),
     handleOpenDealPreview: vi.fn(),
@@ -203,7 +218,6 @@ vi.mock('../hooks/appContent/useDealDetailsData', () => ({
     loadDealPolicies: vi.fn(),
     handleRefreshSelectedDealPolicies: vi.fn(),
     handleRefreshPreviewDealPolicies: vi.fn(),
-    registerProtectedCreatedDeal: vi.fn(),
     isSelectedDealTasksLoading: false,
     isSelectedDealQuotesLoading: false,
     isPreviewDealTasksLoading: false,

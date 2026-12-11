@@ -1,6 +1,7 @@
 """FilterSets for Deals app"""
 
 import django_filters
+from django.db.models import F, OrderBy
 
 from .models import Deal
 
@@ -14,17 +15,23 @@ class DealOrderingFilter(django_filters.OrderingFilter):
         if not value:
             return qs
 
-        ordering = list(value)
-        if len(ordering) == 1 and ordering[0].lstrip("-") in self.client_grouped_fields:
-            return qs.order_by(
-                *ordering,
-                "client__name",
-                "client_id",
-                "-created_at",
-                "id",
+        ordering = [self.get_ordering_value(param) for param in value if param]
+        fields = [
+            (
+                OrderBy(
+                    F(field.lstrip("-")),
+                    descending=field.startswith("-"),
+                    nulls_last=True,
+                )
+                if field.lstrip("-") in self.client_grouped_fields
+                else field
             )
+            for field in ordering
+        ]
+        if len(ordering) == 1 and ordering[0].lstrip("-") in self.client_grouped_fields:
+            fields.extend(("client__name", "client_id", "-created_at", "id"))
 
-        return super().filter(qs, value)
+        return qs.order_by(*fields)
 
 
 class DealFilterSet(django_filters.FilterSet):

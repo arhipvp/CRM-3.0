@@ -141,6 +141,34 @@ class DealOrderingTests(AuthenticatedAPITestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(self._result_ids(response), expected_ids)
 
+    def test_deadline_ordering_keeps_undated_deals_on_last_page_in_both_directions(
+        self,
+    ):
+        client = Client.objects.create(name="Client")
+        undated = self._deal("Undated", client)
+        earlier = self._deal("Earlier", client, expected_close=date(2026, 11, 1))
+        later = self._deal("Later", client, expected_close=date(2026, 11, 2))
+
+        for ordering, expected_ids in (
+            ("expected_close", [str(earlier.id), str(later.id)]),
+            ("-expected_close", [str(later.id), str(earlier.id)]),
+        ):
+            with self.subTest(ordering=ordering):
+                first_page = self.api_client.get(
+                    "/api/v1/deals/",
+                    {"ordering": ordering, "search": client.name, "page_size": 2},
+                    format="json",
+                )
+                self.assertEqual(first_page.status_code, 200)
+                self.assertEqual(self._result_ids(first_page), expected_ids)
+
+                self.assertIsNotNone(first_page.data["next"])
+                second_page = self.api_client.get(
+                    first_page.data["next"], format="json"
+                )
+                self.assertEqual(second_page.status_code, 200)
+                self.assertEqual(self._result_ids(second_page), [str(undated.id)])
+
     def test_same_named_clients_are_separated_by_client_id(self):
         first_client = Client.objects.create(name="Одинаковый клиент")
         second_client = Client.objects.create(name=first_client.name)

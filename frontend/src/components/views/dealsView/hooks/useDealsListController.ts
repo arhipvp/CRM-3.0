@@ -45,7 +45,9 @@ const useIsDesktopDealsLayout = () => {
 
 interface UseDealsListControllerOptions {
   selectedDeal: Deal | null;
+  selectedDealIsListed: boolean;
   dealRowFocusRequest?: { dealId: string; nonce: number } | null;
+  dealsQueryKey: string;
   dealOrdering?: string;
   onDealOrderingChange: (value: string | undefined) => void;
   clients: Client[];
@@ -53,12 +55,14 @@ interface UseDealsListControllerOptions {
 
 export function useDealsListController({
   selectedDeal,
+  selectedDealIsListed,
   dealRowFocusRequest,
+  dealsQueryKey,
   dealOrdering,
   onDealOrderingChange,
   clients,
 }: UseDealsListControllerOptions) {
-  const selectedRowRef = useRef<HTMLTableRowElement | null>(null);
+  const selectedRowRef = useRef<HTMLElement | null>(null);
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
   const lastHandledFocusNonceRef = useRef<number | null>(null);
   const [dealsListHeight, setDealsListHeight] = useState('26vh');
@@ -121,6 +125,12 @@ export function useDealsListController({
   );
 
   useEffect(() => {
+    if (tableScrollRef.current) {
+      tableScrollRef.current.scrollTop = 0;
+    }
+  }, [dealsQueryKey]);
+
+  useEffect(() => {
     if (!selectedDealId || !selectedRowRef.current?.isConnected) return;
     selectedRowRef.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }, [selectedDealId]);
@@ -129,28 +139,33 @@ export function useDealsListController({
     if (
       !dealRowFocusRequest ||
       lastHandledFocusNonceRef.current === dealRowFocusRequest.nonce ||
-      dealRowFocusRequest.dealId !== selectedDealId
+      dealRowFocusRequest.dealId !== selectedDealId ||
+      !selectedDealIsListed ||
+      !selectedRowRef.current?.isConnected
     )
       return;
     lastHandledFocusNonceRef.current = dealRowFocusRequest.nonce;
-    if (selectedRowRef.current?.isConnected) {
-      selectedRowRef.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-      selectedRowRef.current.focus({ preventScroll: true });
-    }
-  }, [dealRowFocusRequest, selectedDealId]);
+    selectedRowRef.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    selectedRowRef.current.focus({ preventScroll: true });
+  }, [dealRowFocusRequest, selectedDealId, selectedDealIsListed]);
 
+  const effectiveOrdering = dealOrdering ?? 'next_contact_date';
   const getOrderingField = (key: DealsSortKey) =>
     key === 'deadline' ? 'expected_close' : 'next_contact_date';
   const getSortDirection = (key: DealsSortKey): DealsSortDirection => {
     const field = getOrderingField(key);
-    if (dealOrdering === `-${field}`) return 'desc';
-    if (dealOrdering === field) return 'asc';
+    if (effectiveOrdering === `-${field}`) return 'desc';
+    if (effectiveOrdering === field) return 'asc';
     return null;
   };
   const toggleColumnSort = (key: DealsSortKey) => {
     const field = getOrderingField(key);
     const direction = getSortDirection(key);
-    onDealOrderingChange(!direction ? field : direction === 'asc' ? `-${field}` : undefined);
+    if (direction === 'desc' || (key === 'nextContact' && !direction)) {
+      onDealOrderingChange(undefined);
+      return;
+    }
+    onDealOrderingChange(direction === 'asc' ? `-${field}` : field);
   };
   const getSortIndicator = (key: DealsSortKey) => {
     const direction = getSortDirection(key);
@@ -166,9 +181,9 @@ export function useDealsListController({
       ? `${base} text-rose-600 underline decoration-rose-500 decoration-2 underline-offset-2`
       : `${base} text-slate-900`;
   };
-  const getAriaSort = (key: DealsSortKey): 'ascending' | 'descending' | 'none' => {
+  const getAriaSort = (key: DealsSortKey): 'ascending' | 'descending' | undefined => {
     const direction = getSortDirection(key);
-    return !direction ? 'none' : direction === 'asc' ? 'ascending' : 'descending';
+    return !direction ? undefined : direction === 'asc' ? 'ascending' : 'descending';
   };
 
   return {

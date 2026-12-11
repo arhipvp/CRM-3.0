@@ -12,6 +12,9 @@ import {
   updateDeal,
   updateTask,
 } from '../api';
+import type { Deal, Policy, Task } from '../types';
+
+type AppData = ReturnType<typeof import('../hooks/useAppData').useAppData>;
 
 vi.mock('../contexts/NotificationContext', () => ({
   useNotification: () => ({
@@ -62,32 +65,11 @@ const appDataMock = vi.hoisted(() => ({
     documents: [];
     clientName?: string;
   }>,
-  tasks: [] as Array<{
-    id: string;
-    title: string;
-    status: 'todo' | 'in_progress' | 'done' | 'overdue' | 'canceled';
-    priority: 'low' | 'normal' | 'high' | 'urgent';
-    createdAt: string;
-    dueAt?: string | null;
-    dealId?: string;
-  }>,
-  policiesList: [] as Array<{
-    id: string;
-    number: string;
-    insuranceCompanyId: string;
-    insuranceCompany: string;
-    insuranceTypeId: string;
-    insuranceType: string;
-    dealId: string;
-    status: 'active' | 'inactive' | 'expired' | 'canceled';
-    createdAt: string;
-    updatedAt?: string;
-  }>,
+  tasks: [] as Task[],
+  policiesList: [] as Policy[],
 }));
 
-const updateAppDataMock = vi.hoisted(() => vi.fn());
-const prependTransientDealMock = vi.hoisted(() => vi.fn());
-const refreshDealsMock = vi.hoisted(() => vi.fn());
+const refreshDealsMock = vi.hoisted(() => vi.fn<AppData['refreshDeals']>());
 const invalidateDealsCacheMock = vi.hoisted(() => vi.fn());
 const updateDealMock = vi.hoisted(() => vi.fn());
 const setErrorMock = vi.hoisted(() => vi.fn());
@@ -100,55 +82,97 @@ const ensureFinanceDataLoadedMock = vi.hoisted(() => vi.fn().mockResolvedValue(u
 const ensureReferenceDataMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 const ensureClientLoadedMock = vi.hoisted(() => vi.fn().mockResolvedValue(null));
 
-vi.mock('../hooks/useAppData', () => ({
-  useAppData: () => ({
-    dataState: {
-      clients: appDataMock.clients,
-      deals: appDataMock.deals,
-      policies: appDataMock.policiesList,
-      salesChannels: [],
-      payments: [],
-      financialRecords: [],
-      statements: [],
-      tasks: appDataMock.tasks,
-      users: [],
+vi.mock('../hooks/useAppData', async (importOriginal) => {
+  const { getDealsQueryKey } = await importOriginal<typeof import('../hooks/useAppData')>();
+  return {
+    getDealsQueryKey,
+    useAppData() {
+      const [dataState, setDataState] = React.useState<AppData['dataState']>(() => ({
+        clients: appDataMock.clients,
+        deals: appDataMock.deals,
+        policies: appDataMock.policiesList,
+        salesChannels: [],
+        payments: [],
+        financialRecords: [],
+        statements: [],
+        tasks: appDataMock.tasks,
+        users: [],
+      }));
+      const [snapshot, setSnapshot] = React.useState(() => ({
+        key: getDealsQueryKey(),
+        results: dataState.deals,
+      }));
+      const [session] = React.useState(() => new AbortController().signal);
+      const getDealsSessionSignal = React.useCallback(() => session, [session]);
+      const updateAppData = React.useCallback<AppData['updateAppData']>((updater) => {
+        setDataState((prev) => ({ ...prev, ...updater(prev) }));
+      }, []);
+      const retainDeals = React.useCallback((deals: Deal[]) => {
+        if (!deals.length) return;
+        setDataState((prev) => {
+          const byId = new Map(prev.deals.map((deal) => [deal.id, deal]));
+          if (deals.every((deal) => byId.get(deal.id) === deal)) return prev;
+          deals.forEach((deal) => byId.set(deal.id, deal));
+          return { ...prev, deals: Array.from(byId.values()) };
+        });
+      }, []);
+      const refreshDeals = React.useCallback<AppData['refreshDeals']>(
+        async (...args) => {
+          const deals = await refreshDealsMock(...args);
+          setSnapshot({ key: getDealsQueryKey(args[0]), results: deals });
+          retainDeals(deals);
+          return deals;
+        },
+        [retainDeals],
+      );
+
+      return {
+        dataState,
+        loadData: vi.fn(),
+        ensureCommissionsDataLoaded: ensureCommissionsDataLoadedMock,
+        ensureFinanceDataLoaded: ensureFinanceDataLoadedMock,
+        ensureReferenceData: ensureReferenceDataMock,
+        ensureClientLoaded: ensureClientLoadedMock,
+        ensureTasksLoaded: vi.fn().mockResolvedValue(undefined),
+        refreshDeals,
+        invalidateDealsCache: invalidateDealsCacheMock,
+        refreshPolicies: vi.fn().mockResolvedValue([]),
+        refreshPoliciesList: vi.fn().mockResolvedValue([]),
+        updateAppData,
+        retainDeals,
+        getDealsSessionSignal,
+        setAppData: vi.fn(),
+        resetDealsList: vi.fn(),
+        resetPoliciesState: vi.fn(),
+        resetPoliciesListState: vi.fn(),
+        loadMoreDeals: vi.fn().mockResolvedValue(undefined),
+        dealsHasMore: false,
+        dealsList: snapshot.results,
+        dealsListKey: snapshot.key,
+        dealsListStatusKey: snapshot.key,
+        dealsTotalCount: snapshot.results.length,
+        isDealsListLoading: false,
+        dealsListError: null,
+        policiesList: appDataMock.policiesList,
+        loadMorePolicies: vi.fn().mockResolvedValue(undefined),
+        policiesHasMore: false,
+        isPoliciesListLoading: false,
+        isLoadingMorePolicies: false,
+        isLoadingMoreDeals: false,
+        isLoading: false,
+        isCommissionsDataLoading: false,
+        hasCommissionsSnapshotLoaded: true,
+        isFinanceDataLoading: false,
+        hasFinanceSnapshotLoaded: true,
+        isTasksLoading: false,
+        isSyncing: false,
+        setIsSyncing: vi.fn(),
+        error: null,
+        setError: setErrorMock,
+      };
     },
-    loadData: vi.fn(),
-    ensureCommissionsDataLoaded: ensureCommissionsDataLoadedMock,
-    ensureFinanceDataLoaded: ensureFinanceDataLoadedMock,
-    ensureReferenceData: ensureReferenceDataMock,
-    ensureClientLoaded: ensureClientLoadedMock,
-    ensureTasksLoaded: vi.fn().mockResolvedValue(undefined),
-    refreshDeals: refreshDealsMock.mockImplementation(async () => appDataMock.deals),
-    invalidateDealsCache: invalidateDealsCacheMock,
-    refreshPolicies: vi.fn().mockResolvedValue([]),
-    refreshPoliciesList: vi.fn().mockResolvedValue([]),
-    updateAppData: updateAppDataMock,
-    prependTransientDeal: prependTransientDealMock,
-    setAppData: vi.fn(),
-    resetPoliciesState: vi.fn(),
-    resetPoliciesListState: vi.fn(),
-    loadMoreDeals: vi.fn().mockResolvedValue(undefined),
-    dealsHasMore: false,
-    dealsTotalCount: appDataMock.deals.length,
-    policiesList: appDataMock.policiesList,
-    loadMorePolicies: vi.fn().mockResolvedValue(undefined),
-    policiesHasMore: false,
-    isPoliciesListLoading: false,
-    isLoadingMorePolicies: false,
-    isLoadingMoreDeals: false,
-    isLoading: false,
-    isCommissionsDataLoading: false,
-    hasCommissionsSnapshotLoaded: true,
-    isFinanceDataLoading: false,
-    hasFinanceSnapshotLoaded: true,
-    isTasksLoading: false,
-    isSyncing: false,
-    setIsSyncing: vi.fn(),
-    error: null,
-    setError: setErrorMock,
-  }),
-}));
+  };
+});
 
 vi.mock('../components/MainLayout', () => ({
   MainLayout: ({ children, topSlot }: { children: React.ReactNode; topSlot?: React.ReactNode }) => (
@@ -166,7 +190,8 @@ vi.mock('../components/app/AppRoutes', () => ({
     filters,
   }: {
     data?: {
-      deals?: Array<{ id: string; title: string }>;
+      deals?: Deal[];
+      dealsList?: Deal[];
     };
     dealsActions?: {
       onPostponeDeal?: (dealId: string, data: Record<string, unknown>) => Promise<void>;
@@ -181,13 +206,16 @@ vi.mock('../components/app/AppRoutes', () => ({
       onDealSearchSubmit?: (value?: string) => void;
     };
   }) => {
-    const selectedDealTitle =
-      data?.deals?.find((deal) => deal.id === dealsActions?.selectedDealId)?.title ?? 'null';
+    const selectedDeal = data?.deals?.find((deal) => deal.id === dealsActions?.selectedDealId);
 
     return (
       <div data-testid="app-routes">
         <div data-testid="selected-deal">{dealsActions?.selectedDealId ?? 'null'}</div>
-        <div data-testid="selected-deal-title">{selectedDealTitle}</div>
+        <div data-testid="selected-deal-title">{selectedDeal?.title ?? 'null'}</div>
+        <div data-testid="selected-deal-quotes">
+          {selectedDeal?.quotes.map((quote) => quote.id)}
+        </div>
+        <div data-testid="deals-list">{data?.dealsList?.map((deal) => deal.id).join(', ')}</div>
         <div data-testid="focus-cleared">{dealsActions?.isDealFocusCleared ? 'true' : 'false'}</div>
         <button
           type="button"
@@ -329,6 +357,8 @@ vi.mock('../api', async (importOriginal) => {
     fetchDeal: fetchDealMock,
     fetchTasksByDeal: fetchTasksByDealMock,
     fetchQuotesByDeal: fetchQuotesByDealMock,
+    fetchPaymentsWithPagination: async () => ({ results: [], next: null }),
+    fetchPoliciesWithPagination: async () => ({ results: [], next: null }),
   };
 });
 
@@ -350,11 +380,6 @@ describe('AppContent hotkeys integration', () => {
     appDataMock.deals = [];
     appDataMock.tasks = [];
     appDataMock.policiesList = [];
-    updateAppDataMock.mockReset();
-    prependTransientDealMock.mockReset();
-    prependTransientDealMock.mockImplementation((deal) => {
-      appDataMock.deals = [deal, ...appDataMock.deals.filter((item) => item.id !== deal.id)];
-    });
     setErrorMock.mockReset();
     vi.mocked(updateTask).mockClear();
     vi.mocked(updateDeal).mockClear();
@@ -547,36 +572,18 @@ describe('AppContent hotkeys integration', () => {
 
     await waitFor(() => {
       expect(fetchQuotesByDeal).toHaveBeenCalledWith('deal-1', { showDeleted: true });
+      expect(screen.getByTestId('selected-deal-quotes')).toHaveTextContent('quote-1');
     });
 
-    updateAppDataMock.mockClear();
+    refreshDealsMock.mockClear();
     fireEvent.click(screen.getByRole('button', { name: 'Trigger search change' }));
     fireEvent.click(screen.getByRole('button', { name: 'Trigger search submit' }));
 
     await waitFor(() => {
-      expect(refreshDealsMock).toHaveBeenCalled();
-      expect(updateAppDataMock).toHaveBeenCalled();
+      expect(refreshDealsMock).toHaveBeenCalledWith({ search: 'refresh' }, undefined);
+      expect(screen.getByTestId('deals-list')).toHaveTextContent('deal-1');
+      expect(screen.getByTestId('selected-deal-quotes')).toHaveTextContent('quote-1');
     });
-
-    const baseState = {
-      deals: [
-        {
-          ...appDataMock.deals[0],
-          quotes: [],
-        },
-      ],
-    };
-    const restored = updateAppDataMock.mock.calls
-      .map(([updater]) => (typeof updater === 'function' ? updater(baseState) : updater))
-      .find(
-        (result) =>
-          result &&
-          'deals' in result &&
-          Array.isArray(result.deals) &&
-          result.deals[0]?.quotes?.[0]?.id === 'quote-1',
-      );
-
-    expect(restored).toBeTruthy();
   });
 
   it('invalidates cached deal tasks after task mutation and reloads data', async () => {
@@ -642,7 +649,9 @@ describe('AppContent hotkeys integration', () => {
     await waitFor(() => {
       expect(fetchDealMock).toHaveBeenCalledWith('deal-remote');
       expect(screen.getByTestId('selected-deal')).toHaveTextContent('deal-remote');
+      expect(screen.getByTestId('selected-deal-title')).toHaveTextContent('Сделка удаленная');
     });
+    expect(screen.getByTestId('deals-list')).toBeEmptyDOMElement();
   });
 
   it('hydrates the selected deal client when it is outside the reference page', async () => {
@@ -667,50 +676,33 @@ describe('AppContent hotkeys integration', () => {
   });
 
   it('keeps deep-linked deal object after deals list refresh drops it', async () => {
-    appDataMock.deals = [];
-    refreshDealsMock.mockResolvedValueOnce([]).mockImplementation(async () => {
-      appDataMock.deals = [];
-      return [];
-    });
-    fetchDealMock.mockResolvedValue({
-      id: 'deal-remote',
-      title: 'Сделка удаленная',
-      clientId: 'client-1',
-      status: 'lost',
-      createdAt: '2026-01-01T00:00:00Z',
-      quotes: [],
-      documents: [],
-      clientName: 'Клиент 1',
-    });
-    updateAppDataMock.mockImplementation((updater) => {
-      const patch = updater({
-        clients: appDataMock.clients,
-        deals: appDataMock.deals,
-        policies: appDataMock.policiesList,
-        salesChannels: [],
-        payments: [],
-        financialRecords: [],
-        statements: [],
-        tasks: appDataMock.tasks,
-        users: [],
-      });
-      if (patch.deals) {
-        appDataMock.deals = patch.deals;
-      }
-    });
+    appDataMock.deals = [
+      {
+        id: 'deal-remote',
+        title: 'Сделка удаленная',
+        clientId: 'client-1',
+        status: 'lost',
+        createdAt: '2026-01-01T00:00:00Z',
+        quotes: [],
+        documents: [],
+        clientName: 'Клиент 1',
+      },
+    ];
 
     renderAppContent('/deals?dealId=deal-remote');
 
     await waitFor(() => {
       expect(screen.getByTestId('selected-deal-title')).toHaveTextContent('Сделка удаленная');
+      expect(screen.getByTestId('deals-list')).toHaveTextContent('deal-remote');
     });
 
-    appDataMock.deals = [];
+    refreshDealsMock.mockResolvedValue([]);
     fireEvent.click(screen.getByRole('button', { name: 'Trigger deals refresh' }));
 
     await waitFor(() => {
       expect(screen.getByTestId('selected-deal')).toHaveTextContent('deal-remote');
       expect(screen.getByTestId('selected-deal-title')).toHaveTextContent('Сделка удаленная');
+      expect(screen.getByTestId('deals-list')).toBeEmptyDOMElement();
     });
   });
 
@@ -802,7 +794,9 @@ describe('AppContent hotkeys integration', () => {
     await waitFor(() => {
       expect(createDeal).toHaveBeenCalledTimes(1);
       expect(screen.getByTestId('selected-deal')).toHaveTextContent('deal-created');
+      expect(screen.getByTestId('selected-deal-title')).toHaveTextContent('Новая сделка');
     });
+    expect(screen.getByTestId('deals-list')).toHaveTextContent(/^deal-1$/);
     await waitFor(() => expect(refreshDealsMock).toHaveBeenCalledTimes(2));
     refreshDealsMock.mockClear();
 
@@ -818,6 +812,7 @@ describe('AppContent hotkeys integration', () => {
     await waitFor(() => {
       expect(refreshDealsMock).toHaveBeenCalledTimes(1);
       expect(screen.getByTestId('selected-deal')).toHaveTextContent('deal-created');
+      expect(screen.getByTestId('deals-list')).toHaveTextContent(/^deal-1$/);
     });
   });
 
@@ -910,34 +905,33 @@ describe('AppContent hotkeys integration', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Trigger deals refresh' }));
 
     await waitFor(() => {
-      expect(invalidateDealsCacheMock).toHaveBeenCalledTimes(1);
       expect(refreshDealsMock).toHaveBeenLastCalledWith({}, { force: true });
       expect(screen.getByTestId('selected-deal')).toHaveTextContent('deal-1');
     });
   });
 
-  it('shows dedicated 403 deep-link error and keeps selected deal id', async () => {
+  it('shows a dedicated 403 error and clears the inaccessible selection', async () => {
     appDataMock.deals = [];
     fetchDealMock.mockRejectedValue(new APIError('Forbidden', 403, '/deals/deal-no-access/'));
 
     renderAppContent('/deals?dealId=deal-no-access');
 
     await waitFor(() => {
-      expect(setErrorMock).toHaveBeenCalledWith('Нет доступа к сделке по ссылке.');
+      expect(setErrorMock).toHaveBeenCalledWith('Нет доступа к выбранной сделке.');
+      expect(screen.getByTestId('selected-deal')).toHaveTextContent('null');
     });
-    expect(screen.getByTestId('selected-deal')).toHaveTextContent('deal-no-access');
   });
 
-  it('shows dedicated 404 deep-link error and keeps selected deal id', async () => {
+  it('shows a dedicated 404 error and clears the missing selection', async () => {
     appDataMock.deals = [];
     fetchDealMock.mockRejectedValue(new APIError('Not found', 404, '/deals/deal-missing/'));
 
     renderAppContent('/deals?dealId=deal-missing');
 
     await waitFor(() => {
-      expect(setErrorMock).toHaveBeenCalledWith('Сделка по ссылке не найдена.');
+      expect(setErrorMock).toHaveBeenCalledWith('Выбранная сделка не найдена.');
+      expect(screen.getByTestId('selected-deal')).toHaveTextContent('null');
     });
-    expect(screen.getByTestId('selected-deal')).toHaveTextContent('deal-missing');
   });
 
   it('always clears deal focus after successful postpone', async () => {

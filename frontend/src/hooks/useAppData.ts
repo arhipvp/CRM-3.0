@@ -80,12 +80,46 @@ type RefreshDealsOptions = {
   preserveLoadedCount?: boolean;
 };
 
+interface DealsListSnapshot {
+  key: string;
+  results: Deal[];
+  nextPage: number | null;
+  loadedPages: number;
+  totalCount: number;
+}
+
+interface DealsListRequest {
+  key: string;
+  controller: AbortController;
+  promise: Promise<Deal[]>;
+}
+
+const resolveDealsFilters = (filters?: FilterParams): FilterParams => ({
+  ...filters,
+  ordering: filters?.ordering ?? 'next_contact_date',
+});
+
 export const buildDealsCacheKey = (filters: FilterParams): string => {
   const normalized = Object.entries(filters ?? {})
     .filter(([, value]) => value !== undefined)
     .sort(([a], [b]) => a.localeCompare(b));
   return JSON.stringify(normalized);
 };
+
+export const getDealsQueryKey = (filters?: FilterParams) =>
+  buildDealsCacheKey(resolveDealsFilters(filters));
+
+const getNextDealsPage = (next: string | null, currentPage: number) => {
+  const query = next?.split('?')[1];
+  const page = Number(new URLSearchParams(query).get('page'));
+  return Number.isSafeInteger(page) && page > currentPage ? page : null;
+};
+
+const fetchDealsListPage = (filters: FilterParams, page: number, signal: AbortSignal) =>
+  fetchDealsWithPagination(
+    { ...filters, include: 'client_active_deals_count', page, page_size: DEALS_PAGE_SIZE },
+    { embed: 'none', signal },
+  );
 
 export const useAppData = () => {
   const [dataState, dispatch] = useReducer(dataReducer, INITIAL_APP_DATA_STATE);
@@ -115,12 +149,21 @@ export const useAppData = () => {
   const [isLoadingMorePolicies, setIsLoadingMorePolicies] = useState(false);
   const [policiesFilters, setPoliciesFilters] = useState<FilterParams>({ ordering: '-start_date' });
   const policiesListRequestRef = useRef(0);
-  const [dealsFilters, setDealsFilters] = useState<FilterParams>({ ordering: 'next_contact_date' });
-  const [dealsNextPage, setDealsNextPage] = useState<number | null>(null);
+  const [dealsSnapshot, setDealsSnapshot] = useState<DealsListSnapshot | null>(null);
+  const [dealsListStatus, setDealsListStatus] = useState({
+    key: getDealsQueryKey(),
+    loading: true,
+    error: null as string | null,
+    retryLoadMore: false,
+  });
   const [isLoadingMoreDeals, setIsLoadingMoreDeals] = useState(false);
-  const [dealsTotalCount, setDealsTotalCount] = useState(0);
-  const dealsRequestRef = useRef(0);
-  const dealsAbortControllerRef = useRef<AbortController | null>(null);
+  const dealsSnapshotRef = useRef<DealsListSnapshot | null>(null);
+  const dealsRefreshRef = useRef<DealsListRequest | null>(null);
+  const dealsMoreRef = useRef<AbortController | null>(null);
+  const dealsFiltersRef = useRef(resolveDealsFilters());
+  const dealsFreshRef = useRef(false);
+  const dealsSessionRef = useRef(new AbortController());
+  const retainedDealIdsRef = useRef(new Set<string>());
   const commissionsRequestRef = useRef(0);
   const commissionsShowDeletedRef = useRef(false);
   const statementsMoreRequestRef = useRef<number | null>(null);
@@ -137,16 +180,8 @@ export const useAppData = () => {
   const referenceDataLoadedRef = useRef(false);
   const tasksLoadedRef = useRef(false);
   const tasksLoadKeyRef = useRef<string | null>(null);
-  const dealsCacheRef = useRef(
-    new Map<string, { results: Deal[]; nextPage: number | null; totalCount: number }>(),
-  );
-  const transientDealIdsRef = useRef(new Set<string>());
-  const invalidateDealsCache = useCallback((filters?: FilterParams) => {
-    if (filters) {
-      dealsCacheRef.current.delete(buildDealsCacheKey(filters));
-      return;
-    }
-    dealsCacheRef.current.clear();
+  const invalidateDealsCache = useCallback(() => {
+    dealsFreshRef.current = false;
   }, []);
 
   const setAppData = useCallback((payload: Partial<AppDataState>) => {
@@ -155,6 +190,29 @@ export const useAppData = () => {
     }
     dispatch({ type: 'assign', payload });
   }, []);
+
+  const resetDealsList = useCallback(() => {
+    dealsSessionRef.current.abort();
+    dealsSessionRef.current = new AbortController();
+    dealsRefreshRef.current?.controller.abort();
+    dealsMoreRef.current?.abort();
+    dealsRefreshRef.current = null;
+    dealsMoreRef.current = null;
+    dealsSnapshotRef.current = null;
+    dealsFiltersRef.current = resolveDealsFilters();
+    dealsFreshRef.current = false;
+    retainedDealIdsRef.current.clear();
+    setDealsSnapshot(null);
+    setDealsListStatus({
+      key: getDealsQueryKey(),
+      loading: true,
+      error: null,
+      retryLoadMore: false,
+    });
+    setIsLoadingMoreDeals(false);
+    setAppData({ deals: [] });
+  }, [setAppData]);
+  const getDealsSessionSignal = useCallback(() => dealsSessionRef.current.signal, []);
 
   const resetPoliciesState = useCallback(() => {
     setPoliciesLoaded(false);
@@ -182,12 +240,16 @@ export const useAppData = () => {
     dispatch({ type: 'update', updater });
   }, []);
 
-  const prependTransientDeal = useCallback(
-    (deal: Deal) => {
-      transientDealIdsRef.current.add(deal.id);
-      updateAppData((prev) => ({
-        deals: [deal, ...prev.deals.filter((item) => item.id !== deal.id)],
-      }));
+  const retainDeals = useCallback(
+    (deals: Deal[]) => {
+      if (!deals.length) return;
+      deals.forEach((deal) => retainedDealIdsRef.current.add(deal.id));
+      updateAppData((prev) => {
+        const byId = new Map(prev.deals.map((deal) => [deal.id, deal]));
+        if (deals.every((deal) => byId.get(deal.id) === deal)) return {};
+        deals.forEach((deal) => byId.set(deal.id, deal));
+        return { deals: Array.from(byId.values()) };
+      });
     },
     [updateAppData],
   );
@@ -226,118 +288,169 @@ export const useAppData = () => {
     [updateAppData],
   );
 
-  const refreshDeals = useCallback(
-    async (filters?: FilterParams, options?: RefreshDealsOptions) => {
-      dealsAbortControllerRef.current?.abort();
-      const controller = new AbortController();
-      dealsAbortControllerRef.current = controller;
-      dealsRequestRef.current += 1;
-      const requestId = dealsRequestRef.current;
-      const resolvedFilters = { ordering: 'next_contact_date', ...(filters ?? {}) };
-      const cacheKey = buildDealsCacheKey(resolvedFilters);
-      const force = options?.force ?? false;
-      const pageSize = options?.preserveLoadedCount
-        ? Math.max(
-            DEALS_PAGE_SIZE,
-            dataStateRef.current.deals.filter((deal) => !deal.isPinned).length,
-          )
-        : DEALS_PAGE_SIZE;
-      if (!force) {
-        const cached = dealsCacheRef.current.get(cacheKey);
-        if (cached) {
-          if (dealsRequestRef.current !== requestId) {
-            return cached.results;
-          }
-          setAppData({ deals: cached.results });
-          transientDealIdsRef.current.clear();
-          setDealsFilters(resolvedFilters);
-          setDealsNextPage(cached.nextPage);
-          setDealsTotalCount(cached.totalCount);
-          return cached.results;
-        }
-      }
-      let payload;
-      try {
-        payload = await fetchDealsWithPagination(
-          {
-            ...resolvedFilters,
-            include: 'client_active_deals_count',
-            page: 1,
-            page_size: pageSize,
-          },
-          { embed: 'none', signal: controller.signal },
+  const publishDealsList = useCallback(
+    (snapshot: DealsListSnapshot, updatedDeals = snapshot.results) => {
+      dealsSnapshotRef.current = snapshot;
+      setDealsSnapshot(snapshot);
+      updateAppData((prev) => {
+        const updatedIds = new Set(updatedDeals.map((deal) => deal.id));
+        const existing = new Map(prev.deals.map((deal) => [deal.id, deal]));
+        const byId = new Map(
+          snapshot.results.map((deal) => {
+            const previous = existing.get(deal.id);
+            if (!previous) return [deal.id, deal];
+            if (!updatedIds.has(deal.id)) return [deal.id, previous];
+            return [deal.id, { ...deal, quotes: previous.quotes, documents: previous.documents }];
+          }),
         );
-      } catch (error) {
-        if (controller.signal.aborted) {
-          return dataStateRef.current.deals;
-        }
-        throw error;
-      }
-      if (dealsRequestRef.current !== requestId) {
-        return payload.results;
-      }
-      const results = payload.results;
-      const regularDealsCount = results.filter((deal) => !deal.isPinned).length;
-      const nextPage = payload.next
-        ? Math.max(2, Math.floor(regularDealsCount / DEALS_PAGE_SIZE) + 1)
-        : null;
-      dealsCacheRef.current.set(cacheKey, {
-        results,
-        nextPage,
-        totalCount: payload.count,
+        retainedDealIdsRef.current.forEach((id) => {
+          const retained = existing.get(id);
+          if (retained && !byId.has(id)) byId.set(id, retained);
+        });
+        return { deals: Array.from(byId.values()) };
       });
-      transientDealIdsRef.current.clear();
-      setAppData({ deals: results });
-      setDealsFilters(resolvedFilters);
-      setDealsNextPage(nextPage);
-      setDealsTotalCount(payload.count);
-      return results;
     },
-    [setAppData],
+    [updateAppData],
+  );
+
+  const applyClosedDealToList = useCallback((closedDeal: Deal, filters: FilterParams) => {
+    const snapshot = dealsSnapshotRef.current;
+    if (snapshot?.key !== getDealsQueryKey(filters)) return;
+    const previous = snapshot.results.find((deal) => deal.id === closedDeal.id);
+    if (!previous) return;
+
+    const wasActive =
+      !previous.deletedAt && previous.status !== 'won' && previous.status !== 'lost';
+    const results = snapshot.results.flatMap((deal) => {
+      if (deal.id === closedDeal.id && !filters.show_closed) return [];
+      const current = deal.id === closedDeal.id ? { ...deal, ...closedDeal } : deal;
+      const count = deal.clientActiveDealsCount;
+      return wasActive && count !== undefined && deal.clientId === previous.clientId
+        ? [{ ...current, clientActiveDealsCount: Math.max(0, count - 1) }]
+        : [current];
+    });
+    const updated = {
+      ...snapshot,
+      results,
+      totalCount: Math.max(0, snapshot.totalCount - (filters.show_closed ? 0 : 1)),
+    };
+    dealsSnapshotRef.current = updated;
+    dealsFreshRef.current = false;
+    setDealsSnapshot(updated);
+  }, []);
+
+  const refreshDeals = useCallback(
+    (filters?: FilterParams, options?: RefreshDealsOptions): Promise<Deal[]> => {
+      const resolvedFilters = resolveDealsFilters(filters);
+      const key = buildDealsCacheKey(resolvedFilters);
+      const previous = dealsSnapshotRef.current;
+      const sameQuery = key === buildDealsCacheKey(dealsFiltersRef.current);
+      const pending = dealsRefreshRef.current;
+      if (!options?.force && pending?.key === key) return pending.promise;
+      if (!options?.force && !pending && previous?.key === key && dealsFreshRef.current) {
+        return Promise.resolve(previous.results);
+      }
+
+      pending?.controller.abort();
+      dealsMoreRef.current?.abort();
+      dealsMoreRef.current = null;
+      dealsFiltersRef.current = resolvedFilters;
+      dealsFreshRef.current = false;
+      setIsLoadingMoreDeals(false);
+      setDealsListStatus({ key, loading: true, error: null, retryLoadMore: false });
+      const controller = new AbortController();
+      const targetPages =
+        sameQuery && previous?.key === key && options?.preserveLoadedCount !== false
+          ? previous.loadedPages
+          : 1;
+
+      const promise = (async () => {
+        try {
+          const byId = new Map<string, Deal>();
+          let nextPage: number | null = 1;
+          let totalCount = 0;
+          let loadedPages = 0;
+          while (nextPage !== null && loadedPages < targetPages) {
+            const page: number = nextPage;
+            const payload = await fetchDealsListPage(resolvedFilters, page, controller.signal);
+            if (controller.signal.aborted) return [];
+            payload.results.forEach((deal) => byId.set(deal.id, deal));
+            totalCount = payload.count;
+            nextPage = getNextDealsPage(payload.next, page);
+            loadedPages += 1;
+          }
+          const results = Array.from(byId.values());
+          dealsFreshRef.current = true;
+          publishDealsList({ key, results, nextPage, loadedPages, totalCount });
+          setDealsListStatus({ key, loading: false, error: null, retryLoadMore: false });
+          return results;
+        } catch (err) {
+          if (controller.signal.aborted) return [];
+          setDealsListStatus({
+            key,
+            loading: false,
+            error: formatErrorMessage(err, 'Не удалось загрузить список сделок'),
+            retryLoadMore: false,
+          });
+          throw err;
+        } finally {
+          if (dealsRefreshRef.current?.controller === controller) dealsRefreshRef.current = null;
+        }
+      })();
+      dealsRefreshRef.current = { key, controller, promise };
+      return promise;
+    },
+    [publishDealsList],
   );
 
   const loadMoreDeals = useCallback(async () => {
-    if (!dealsNextPage || isLoadingMoreDeals) {
+    const snapshot = dealsSnapshotRef.current;
+    const filters = dealsFiltersRef.current;
+    if (
+      !snapshot?.nextPage ||
+      snapshot.key !== buildDealsCacheKey(filters) ||
+      dealsRefreshRef.current ||
+      dealsMoreRef.current
+    ) {
       return;
     }
+
+    const page = snapshot.nextPage;
+    const controller = new AbortController();
+    dealsMoreRef.current = controller;
     setIsLoadingMoreDeals(true);
-    const requestId = dealsRequestRef.current;
-    const cacheKey = buildDealsCacheKey(dealsFilters);
+    setDealsListStatus({ key: snapshot.key, loading: false, error: null, retryLoadMore: false });
     try {
-      const payload = await fetchDealsWithPagination(
+      const payload = await fetchDealsListPage(filters, page, controller.signal);
+      if (controller.signal.aborted) return;
+      const byId = new Map(snapshot.results.map((deal) => [deal.id, deal]));
+      payload.results.forEach((deal) => byId.set(deal.id, deal));
+      publishDealsList(
         {
-          ...dealsFilters,
-          include: 'client_active_deals_count',
-          page: dealsNextPage,
-          page_size: DEALS_PAGE_SIZE,
-        },
-        { embed: 'none' },
-      );
-      if (dealsRequestRef.current !== requestId) {
-        return;
-      }
-      const transientDealIds = new Set(transientDealIdsRef.current);
-      updateAppData((prev) => {
-        const strictExistingDeals = prev.deals.filter((deal) => !transientDealIds.has(deal.id));
-        const extended = [...strictExistingDeals, ...payload.results];
-        dealsCacheRef.current.set(cacheKey, {
-          results: extended,
-          nextPage: payload.next ? dealsNextPage + 1 : null,
+          ...snapshot,
+          results: Array.from(byId.values()),
+          nextPage: getNextDealsPage(payload.next, page),
+          loadedPages: snapshot.loadedPages + 1,
           totalCount: payload.count,
-        });
-        return { deals: extended };
-      });
-      transientDealIdsRef.current.clear();
-      setDealsNextPage(payload.next ? dealsNextPage + 1 : null);
-      setDealsTotalCount(payload.count);
+        },
+        payload.results,
+      );
     } catch (err) {
-      setError(formatErrorMessage(err, 'Error loading more deals'));
+      if (!controller.signal.aborted) {
+        setDealsListStatus({
+          key: snapshot.key,
+          loading: false,
+          error: formatErrorMessage(err, 'Не удалось загрузить следующую страницу сделок'),
+          retryLoadMore: true,
+        });
+      }
     } finally {
-      if (dealsRequestRef.current === requestId) {
+      if (dealsMoreRef.current === controller) {
+        dealsMoreRef.current = null;
         setIsLoadingMoreDeals(false);
       }
     }
-  }, [dealsFilters, dealsNextPage, isLoadingMoreDeals, setError, updateAppData]);
+  }, [publishDealsList]);
 
   const refreshPolicies = useCallback(
     async (options?: { force?: boolean }) => {
@@ -539,6 +652,7 @@ export const useAppData = () => {
   const loadData = useCallback(async () => {
     setIsLoading(true);
     setError(null);
+    resetDealsList();
     commissionsDataLoadedRef.current = false;
     financeDataLoadedRef.current = false;
     setIsCommissionsDataLoading(false);
@@ -549,7 +663,7 @@ export const useAppData = () => {
     tasksLoadKeyRef.current = null;
     setIsTasksLoading(false);
     try {
-      await refreshDeals();
+      await refreshDeals(undefined, { force: true });
     } catch (err) {
       setError(
         formatErrorMessage(
@@ -561,7 +675,7 @@ export const useAppData = () => {
     } finally {
       setIsLoading(false);
     }
-  }, [refreshDeals]);
+  }, [refreshDeals, resetDealsList]);
 
   const ensureCommissionsDataLoaded = useCallback(
     async (options?: { force?: boolean; showDeleted?: boolean }) => {
@@ -816,7 +930,6 @@ export const useAppData = () => {
     [setAppData, setError],
   );
 
-  const dealsHasMore = Boolean(dealsNextPage);
   const policiesHasMore = Boolean(policiesListNextPage);
 
   return {
@@ -829,19 +942,28 @@ export const useAppData = () => {
     ensureFinanceDataLoaded,
     ensureTasksLoaded,
     refreshDeals,
+    applyClosedDealToList,
     invalidateDealsCache,
     refreshPolicies,
     refreshPoliciesList,
     policiesFilters,
     updatePoliciesList,
     updateAppData,
-    prependTransientDeal,
+    retainDeals,
     setAppData,
+    resetDealsList,
+    getDealsSessionSignal,
     resetPoliciesState,
     resetPoliciesListState,
     loadMoreDeals,
-    dealsHasMore,
-    dealsTotalCount,
+    dealsHasMore: Boolean(dealsSnapshot?.nextPage),
+    dealsTotalCount: dealsSnapshot?.totalCount ?? 0,
+    dealsList: dealsSnapshot?.results ?? [],
+    dealsListKey: dealsSnapshot?.key ?? null,
+    dealsListStatusKey: dealsListStatus.key,
+    isDealsListLoading: dealsListStatus.loading,
+    dealsListError: dealsListStatus.error,
+    shouldRetryLoadingMoreDeals: dealsListStatus.retryLoadMore,
     policiesList,
     policiesListError,
     loadMorePolicies,

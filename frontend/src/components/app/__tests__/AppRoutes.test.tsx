@@ -1,11 +1,19 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 
 import { AppRoutes } from '../AppRoutes';
 import type { AppRoutesProps } from '../appRoutes.types';
+import { loadDealsView } from '../routeLoaders';
 import type { DealMailboxCreateResult, DealMailboxSyncResult } from '../../../api/deals';
+import { NotificationProvider } from '../../../contexts/NotificationProvider';
 import type { ChatMessage, Deal, Statement } from '../../../types';
+
+vi.mock('../../../api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../api')>()),
+  fetchDealNotes: async () => [],
+  fetchDealDriveFiles: async () => ({ files: [] }),
+}));
 
 vi.mock('../../views/CommissionsView', () => ({
   CommissionsView: ({ isLoading }: { isLoading?: boolean }) => (
@@ -65,6 +73,7 @@ const createChatMessageStub = (): ChatMessage => ({
 const createProps = (): AppRoutesProps => ({
   data: {
     deals: [],
+    dealsList: [],
     clients: [],
     policies: [],
     policiesList: [],
@@ -173,12 +182,17 @@ const createProps = (): AppRoutesProps => ({
     dealShowClosed: false,
     onDealShowClosedChange: noop,
     onDealOrderingChange: noop,
+    dealClientFilter: null,
+    onDealClientFilterChange: noop,
+    dealsQueryKey: 'deals-default',
   },
   loading: {
     onLoadMoreDeals: vi.fn(async () => undefined),
     dealsHasMore: false,
     dealsTotalCount: 0,
     isLoadingMoreDeals: false,
+    isDealsListLoading: false,
+    dealsListError: null,
     onLoadMorePolicies: vi.fn(async () => undefined),
     policiesHasMore: false,
     isLoadingMorePolicies: false,
@@ -189,6 +203,33 @@ const createProps = (): AppRoutesProps => ({
     hasFinanceSnapshotLoaded: false,
     isTasksLoading: false,
   },
+});
+
+describe('AppRoutes /deals', () => {
+  it('renders the selected detail outside the filtered list without including it as a row', async () => {
+    await loadDealsView();
+    const props = createProps();
+    const visibleDeal = { ...createDealStub(), title: 'Сделка по фильтру' };
+    const selectedDeal = { ...createDealStub(), id: 'outside-list', title: 'Карточка по ссылке' };
+    props.data.deals = [visibleDeal, selectedDeal];
+    props.data.dealsList = [visibleDeal];
+    props.dealsActions.selectedDealId = selectedDeal.id;
+    props.loading.dealsTotalCount = 1;
+
+    render(
+      <MemoryRouter initialEntries={[`/deals?dealId=${selectedDeal.id}`]}>
+        <NotificationProvider>
+          <AppRoutes {...props} />
+        </NotificationProvider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('heading', { name: selectedDeal.title })).toBeInTheDocument();
+    const list = within(screen.getByTestId('deals-list-scroll'));
+    expect(list.getByText(visibleDeal.title)).toBeInTheDocument();
+    expect(list.queryByText(selectedDeal.title)).not.toBeInTheDocument();
+    expect(screen.getByText('Загружено 1 из 1')).toBeInTheDocument();
+  });
 });
 
 describe('AppRoutes /commissions', () => {

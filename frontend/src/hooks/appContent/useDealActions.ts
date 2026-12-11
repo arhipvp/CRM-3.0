@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 
 import {
@@ -58,13 +58,12 @@ interface UseDealActionsParams {
   setError: Dispatch<SetStateAction<string | null>>;
   setIsSyncing: Dispatch<SetStateAction<boolean>>;
   updateAppData: UpdateAppData;
-  prependTransientDeal: ReturnType<typeof useAppData>['prependTransientDeal'];
+  retainDeals: ReturnType<typeof useAppData>['retainDeals'];
+  applyClosedDealToList: ReturnType<typeof useAppData>['applyClosedDealToList'];
+  getDealsSessionSignal: () => AbortSignal;
   invalidateDealsCache: () => void;
-  refreshDeals: ReturnType<typeof useAppData>['refreshDeals'];
-  refreshDealsWithSelection: (
-    filters?: FilterParams,
-    options?: { force?: boolean },
-  ) => Promise<Deal[]>;
+  refreshCurrentDeals: () => Promise<Deal[]>;
+  syncDealsByIds: (dealIds: string[]) => Promise<void>;
   selectDealById: (dealId: string) => void;
   clearSelectedDealFocus: (expectedDealId?: string) => void;
   resetDealSelection: () => void;
@@ -92,10 +91,12 @@ export const useDealActions = ({
   setError,
   setIsSyncing,
   updateAppData,
-  prependTransientDeal,
+  retainDeals,
+  applyClosedDealToList,
+  getDealsSessionSignal,
   invalidateDealsCache,
-  refreshDeals,
-  refreshDealsWithSelection,
+  refreshCurrentDeals,
+  syncDealsByIds,
   selectDealById,
   clearSelectedDealFocus,
   resetDealSelection,
@@ -105,8 +106,12 @@ export const useDealActions = ({
   cacheDealQuotes,
   openDealPreview,
 }: UseDealActionsParams) => {
+  const dealFiltersRef = useRef(dealFilters);
+  dealFiltersRef.current = dealFilters;
+
   const handleAddDeal = useCallback(
     async (data: DealFormValues) => {
+      const session = getDealsSessionSignal();
       invalidateDealsCache();
       const created = await createDeal({
         title: data.title,
@@ -117,43 +122,41 @@ export const useDealActions = ({
         source: data.source?.trim() || undefined,
         visibleUserIds: data.visibleUserIds,
       });
-      const refreshedDeals = await refreshDealsWithSelection(dealFilters, { force: true });
-      if (!refreshedDeals.some((deal) => deal.id === created.id)) {
-        prependTransientDeal(created);
-      }
+      if (session.aborted) return;
+      retainDeals([created]);
       selectDealById(created.id);
-      requestDealRowFocus(created.id);
       setModal(null);
+      const refreshedDeals = await refreshCurrentDeals().catch(() => []);
+      if (!session.aborted && refreshedDeals.some((deal) => deal.id === created.id)) {
+        requestDealRowFocus(created.id);
+      }
     },
     [
-      dealFilters,
+      getDealsSessionSignal,
       invalidateDealsCache,
-      refreshDealsWithSelection,
+      refreshCurrentDeals,
       requestDealRowFocus,
       selectDealById,
       setModal,
-      prependTransientDeal,
+      retainDeals,
     ],
   );
 
   const handleCloseDeal = useCallback(
     async (dealId: string, payload: { reason: string; status?: 'won' | 'lost' }) => {
+      const session = getDealsSessionSignal();
       invalidateDealsCache();
       setIsSyncing(true);
       try {
         const closedDeal = await closeDeal(dealId, payload);
-        if (dealFilters.show_closed) {
-          updateAppData((prev) => ({
-            deals: prev.deals.map((deal) => (deal.id === closedDeal.id ? closedDeal : deal)),
-          }));
-        } else {
-          updateAppData((prev) => ({
-            deals: prev.deals.filter((deal) => deal.id !== closedDeal.id),
-          }));
-          clearSelectedDealFocus(dealId);
-        }
-        void refreshDealsWithSelection(dealFilters, { force: true }).catch(() => undefined);
+        if (session.aborted) return;
+        const filters = dealFiltersRef.current;
+        retainDeals([closedDeal]);
+        applyClosedDealToList(closedDeal, filters);
+        if (!filters.show_closed) clearSelectedDealFocus(dealId);
+        void refreshCurrentDeals().catch(() => undefined);
       } catch (err) {
+        if (session.aborted) return;
         const message =
           err instanceof APIError
             ? err.message
@@ -162,30 +165,32 @@ export const useDealActions = ({
               : 'Ошибка при закрытии сделки';
         setError(message);
       } finally {
-        setIsSyncing(false);
+        if (!session.aborted) setIsSyncing(false);
       }
     },
     [
       clearSelectedDealFocus,
-      dealFilters,
+      applyClosedDealToList,
+      getDealsSessionSignal,
       invalidateDealsCache,
-      refreshDealsWithSelection,
+      refreshCurrentDeals,
+      retainDeals,
       setError,
       setIsSyncing,
-      updateAppData,
     ],
   );
 
   const handleReopenDeal = useCallback(
     async (dealId: string) => {
+      const session = getDealsSessionSignal();
       invalidateDealsCache();
       setIsSyncing(true);
       try {
         const updated = await reopenDeal(dealId);
-        updateAppData((prev) => ({
-          deals: prev.deals.map((deal) => (deal.id === updated.id ? updated : deal)),
-        }));
+        if (session.aborted) return;
+        retainDeals([updated]);
         selectDealById(updated.id);
+        void refreshCurrentDeals().catch(() => undefined);
       } catch (err) {
         if (err instanceof APIError && err.status === 403) {
           addNotification('Ошибка доступа при восстановлении сделки', 'error', 4000);
@@ -193,22 +198,32 @@ export const useDealActions = ({
           setError(formatErrorMessage(err, 'Ошибка при восстановлении сделки'));
         }
       } finally {
-        setIsSyncing(false);
+        if (!session.aborted) setIsSyncing(false);
       }
     },
-    [addNotification, invalidateDealsCache, selectDealById, setError, setIsSyncing, updateAppData],
+    [
+      addNotification,
+      getDealsSessionSignal,
+      invalidateDealsCache,
+      refreshCurrentDeals,
+      retainDeals,
+      selectDealById,
+      setError,
+      setIsSyncing,
+    ],
   );
 
   const handleUpdateDeal = useCallback(
     async (dealId: string, data: DealFormValues) => {
+      const session = getDealsSessionSignal();
       invalidateDealsCache();
       setIsSyncing(true);
       try {
         const updated = await updateDeal(dealId, data);
-        updateAppData((prev) => ({
-          deals: prev.deals.map((deal) => (deal.id === updated.id ? updated : deal)),
-        }));
+        if (session.aborted) return;
+        retainDeals([updated]);
         selectDealById(updated.id);
+        await refreshCurrentDeals().catch(() => undefined);
       } catch (err) {
         if (err instanceof APIError && err.status === 403) {
           addNotification('Ошибка доступа при обновлении сделки', 'error', 4000);
@@ -217,19 +232,30 @@ export const useDealActions = ({
         }
         throw err;
       } finally {
-        setIsSyncing(false);
+        if (!session.aborted) setIsSyncing(false);
       }
     },
-    [addNotification, invalidateDealsCache, selectDealById, setError, setIsSyncing, updateAppData],
+    [
+      addNotification,
+      getDealsSessionSignal,
+      invalidateDealsCache,
+      refreshCurrentDeals,
+      retainDeals,
+      selectDealById,
+      setError,
+      setIsSyncing,
+    ],
   );
 
   const handlePinDeal = useCallback(
     async (dealId: string) => {
+      const session = getDealsSessionSignal();
       invalidateDealsCache();
       setIsSyncing(true);
       try {
         await pinDeal(dealId);
-        const refreshedDeals = await refreshDealsWithSelection(dealFilters, { force: true });
+        if (session.aborted) return;
+        const refreshedDeals = await refreshCurrentDeals();
         if (selectedDealId === dealId && refreshedDeals.some((deal) => deal.id === dealId)) {
           requestDealRowFocus(dealId);
         }
@@ -242,14 +268,14 @@ export const useDealActions = ({
         }
         throw err;
       } finally {
-        setIsSyncing(false);
+        if (!session.aborted) setIsSyncing(false);
       }
     },
     [
       addNotification,
-      dealFilters,
+      getDealsSessionSignal,
       invalidateDealsCache,
-      refreshDealsWithSelection,
+      refreshCurrentDeals,
       requestDealRowFocus,
       selectedDealId,
       setError,
@@ -259,24 +285,26 @@ export const useDealActions = ({
 
   const handleUnpinDeal = useCallback(
     async (dealId: string) => {
+      const session = getDealsSessionSignal();
       invalidateDealsCache();
       setIsSyncing(true);
       try {
         await unpinDeal(dealId);
-        await refreshDealsWithSelection(dealFilters, { force: true });
+        if (session.aborted) return;
+        await refreshCurrentDeals();
         addNotification('Сделка откреплена', 'success', 3000);
       } catch (err) {
         setError(formatErrorMessage(err, 'Ошибка при откреплении сделки'));
         throw err;
       } finally {
-        setIsSyncing(false);
+        if (!session.aborted) setIsSyncing(false);
       }
     },
     [
       addNotification,
-      dealFilters,
+      getDealsSessionSignal,
       invalidateDealsCache,
-      refreshDealsWithSelection,
+      refreshCurrentDeals,
       setError,
       setIsSyncing,
     ],
@@ -284,15 +312,19 @@ export const useDealActions = ({
 
   const handlePostponeDeal = useCallback(
     async (dealId: string, data: DealFormValues) => {
+      const session = getDealsSessionSignal();
       invalidateDealsCache();
       const previousSelection = selectedDealId;
       const previousFocusCleared = isDealFocusCleared;
       setIsSyncing(true);
       try {
-        await updateDeal(dealId, data);
-        await refreshDeals(dealFilters, { force: true, preserveLoadedCount: true });
-        clearSelectedDealFocus();
+        const updated = await updateDeal(dealId, data);
+        if (session.aborted) return;
+        retainDeals([updated]);
+        await refreshCurrentDeals().catch(() => undefined);
+        if (!session.aborted) clearSelectedDealFocus(dealId);
       } catch (err) {
+        if (session.aborted) return;
         if (previousSelection) {
           selectDealById(previousSelection);
         } else if (previousFocusCleared) {
@@ -307,17 +339,18 @@ export const useDealActions = ({
         }
         throw err;
       } finally {
-        setIsSyncing(false);
+        if (!session.aborted) setIsSyncing(false);
       }
     },
     [
       addNotification,
       clearSelectedDealFocus,
-      dealFilters,
+      getDealsSessionSignal,
       invalidateDealsCache,
       isDealFocusCleared,
-      refreshDeals,
+      refreshCurrentDeals,
       resetDealSelection,
+      retainDeals,
       selectedDealId,
       selectDealById,
       setError,
@@ -327,15 +360,18 @@ export const useDealActions = ({
 
   const handleDeleteDeal = useCallback(
     async (dealId: string) => {
+      const session = getDealsSessionSignal();
       const confirmed = await confirm(confirmTexts.deleteDeal());
-      if (!confirmed) {
+      if (!confirmed || session.aborted) {
         return;
       }
 
       setIsSyncing(true);
       try {
         await deleteDeal(dealId);
-        await refreshDealsWithSelection(dealFilters, { force: true });
+        if (session.aborted) return;
+        if (!dealFiltersRef.current.show_deleted) clearSelectedDealFocus(dealId);
+        await Promise.allSettled([refreshCurrentDeals(), syncDealsByIds([dealId])]);
         setError(null);
         addNotification('Сделка удалена', 'success', 4000);
       } catch (err) {
@@ -345,19 +381,31 @@ export const useDealActions = ({
           setError(formatErrorMessage(err, 'Не удалось удалить сделку'));
         }
       } finally {
-        setIsSyncing(false);
+        if (!session.aborted) setIsSyncing(false);
       }
     },
-    [addNotification, confirm, dealFilters, refreshDealsWithSelection, setError, setIsSyncing],
+    [
+      addNotification,
+      clearSelectedDealFocus,
+      confirm,
+      getDealsSessionSignal,
+      refreshCurrentDeals,
+      setError,
+      setIsSyncing,
+      syncDealsByIds,
+    ],
   );
 
   const handleRestoreDeal = useCallback(
     async (dealId: string) => {
+      const session = getDealsSessionSignal();
       setIsSyncing(true);
       try {
         const restored = await restoreDeal(dealId);
-        await refreshDealsWithSelection(dealFilters, { force: true });
+        if (session.aborted) return;
+        retainDeals([restored]);
         selectDealById(restored.id);
+        await refreshCurrentDeals().catch(() => undefined);
         setError(null);
         addNotification('Сделка восстановлена', 'success', 4000);
       } catch (err) {
@@ -367,13 +415,14 @@ export const useDealActions = ({
           setError(formatErrorMessage(err, 'Не удалось восстановить сделку'));
         }
       } finally {
-        setIsSyncing(false);
+        if (!session.aborted) setIsSyncing(false);
       }
     },
     [
       addNotification,
-      dealFilters,
-      refreshDealsWithSelection,
+      getDealsSessionSignal,
+      refreshCurrentDeals,
+      retainDeals,
       selectDealById,
       setError,
       setIsSyncing,
@@ -408,6 +457,7 @@ export const useDealActions = ({
       finalDeal: DealFormValues,
       previewSnapshotId?: string,
     ) => {
+      const session = getDealsSessionSignal();
       invalidateDealsCache();
       setIsSyncing(true);
       try {
@@ -418,6 +468,7 @@ export const useDealActions = ({
           includeDeleted: true,
           previewSnapshotId,
         });
+        if (session.aborted) return;
         updateAppData((prev) => {
           const mergedIds = new Set(result.mergedDealIds);
           const resultDealId = result.resultDeal.id;
@@ -425,7 +476,7 @@ export const useDealActions = ({
           const resultClientName = result.resultDeal.clientName;
 
           return {
-            deals: [...prev.deals.filter((deal) => !mergedIds.has(deal.id)), result.resultDeal],
+            deals: prev.deals.filter((deal) => !mergedIds.has(deal.id)),
             policies: prev.policies.map((policy) =>
               mergedIds.has(policy.dealId)
                 ? {
@@ -457,7 +508,9 @@ export const useDealActions = ({
             ),
           };
         });
+        retainDeals([result.resultDeal]);
         selectDealById(result.resultDeal.id);
+        void refreshCurrentDeals().catch(() => undefined);
         setError(null);
         addNotification('Сделки объединены', 'success', 4000);
         (result.warnings ?? []).forEach((warning) => {
@@ -467,18 +520,30 @@ export const useDealActions = ({
         setError(formatErrorMessage(err, 'Ошибка объединения сделок'));
         throw err;
       } finally {
-        setIsSyncing(false);
+        if (!session.aborted) setIsSyncing(false);
       }
     },
-    [addNotification, invalidateDealsCache, selectDealById, setError, setIsSyncing, updateAppData],
+    [
+      addNotification,
+      getDealsSessionSignal,
+      invalidateDealsCache,
+      refreshCurrentDeals,
+      retainDeals,
+      selectDealById,
+      setError,
+      setIsSyncing,
+      updateAppData,
+    ],
   );
 
   const handleAddQuote = useCallback(
     async (dealId: string, values: QuoteFormValues) => {
+      const session = getDealsSessionSignal();
       invalidateDealsCache();
       invalidateDealQuotesCache(dealId);
       try {
         const created = await createQuote({ dealId, ...values });
+        if (session.aborted) return;
         const nextQuotesForDeal = [created, ...(dealsById.get(dealId)?.quotes ?? [])];
         cacheDealQuotes(dealId, nextQuotesForDeal);
         updateAppData((prev) => ({
@@ -488,6 +553,7 @@ export const useDealActions = ({
         }));
         setQuoteDealId(null);
       } catch (err) {
+        if (session.aborted) return;
         setError(formatErrorMessage(err, 'Ошибка при добавлении предложения'));
         throw err;
       }
@@ -495,6 +561,7 @@ export const useDealActions = ({
     [
       cacheDealQuotes,
       dealsById,
+      getDealsSessionSignal,
       invalidateDealQuotesCache,
       invalidateDealsCache,
       setError,
@@ -508,11 +575,13 @@ export const useDealActions = ({
       if (!editingQuote) {
         return;
       }
+      const session = getDealsSessionSignal();
       invalidateDealsCache();
       const { id, dealId } = editingQuote;
       invalidateDealQuotesCache(dealId);
       try {
         const updated = await updateQuote(id, values);
+        if (session.aborted) return;
         const nextQuotesForDeal = (dealsById.get(dealId)?.quotes ?? []).map((quote) =>
           quote.id === id ? updated : quote,
         );
@@ -531,6 +600,7 @@ export const useDealActions = ({
         }));
         setEditingQuote(null);
       } catch (err) {
+        if (session.aborted) return;
         setError(formatErrorMessage(err, 'Ошибка при обновлении предложения'));
         throw err;
       }
@@ -539,6 +609,7 @@ export const useDealActions = ({
       cacheDealQuotes,
       dealsById,
       editingQuote,
+      getDealsSessionSignal,
       invalidateDealQuotesCache,
       invalidateDealsCache,
       setEditingQuote,
@@ -556,10 +627,12 @@ export const useDealActions = ({
 
   const handleDeleteQuote = useCallback(
     async (dealId: string, quoteId: string) => {
+      const session = getDealsSessionSignal();
       invalidateDealsCache();
       invalidateDealQuotesCache(dealId);
       try {
         await deleteQuote(quoteId);
+        if (session.aborted) return;
         const nextQuotesForDeal = markQuoteAsDeleted(dealsById.get(dealId)?.quotes ?? [], quoteId);
         cacheDealQuotes(dealId, nextQuotesForDeal);
         updateAppData((prev) => ({
@@ -570,6 +643,7 @@ export const useDealActions = ({
           ),
         }));
       } catch (err) {
+        if (session.aborted) return;
         setError(formatErrorMessage(err, 'Ошибка при удалении предложения'));
         throw err;
       }
@@ -577,6 +651,7 @@ export const useDealActions = ({
     [
       cacheDealQuotes,
       dealsById,
+      getDealsSessionSignal,
       invalidateDealQuotesCache,
       invalidateDealsCache,
       setError,

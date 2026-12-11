@@ -6,9 +6,9 @@ from django.db import connection
 from django.db.models import Q
 
 
-def build_phone_search_query(term: str) -> Q | None:
+def build_phone_search_query(term: str, *, min_digits: int = 4) -> Q | None:
     digits_only = re.sub(r"\D", "", term)
-    if len(digits_only) < 4:
+    if len(digits_only) < min_digits:
         return None
     pattern = r"[^0-9]*".join(re.escape(ch) for ch in digits_only)
     return Q(client__phone__iregex=pattern)
@@ -30,7 +30,12 @@ def build_search_query(search_term: str, search_fields: list[str]) -> Q | None:
     if not terms or not search_fields:
         return None
 
-    combined_query: Q | None = None
+    whole_term = " ".join(terms)
+    formatted_phone_query = None
+    if len(terms) > 1 and re.fullmatch(r"[+0-9()\s-]+", whole_term):
+        formatted_phone_query = build_phone_search_query(whole_term, min_digits=7)
+
+    combined_query = Q()
     for term in terms:
         term_query = Q()
         for field in search_fields:
@@ -42,11 +47,12 @@ def build_search_query(search_term: str, search_fields: list[str]) -> Q | None:
         uuid_query = build_uuid_search_query(term)
         if uuid_query is not None:
             term_query |= uuid_query
-        phone_query = build_phone_search_query(term)
-        if phone_query is not None:
-            term_query |= phone_query
-        combined_query = (
-            term_query if combined_query is None else combined_query & term_query
-        )
+        if formatted_phone_query is None:
+            phone_query = build_phone_search_query(term)
+            if phone_query is not None:
+                term_query |= phone_query
+        combined_query &= term_query
 
+    if formatted_phone_query is not None:
+        combined_query |= formatted_phone_query
     return combined_query

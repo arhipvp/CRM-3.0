@@ -7,10 +7,16 @@ import type {
 } from '../../../types';
 import { formatCurrencyRu } from '../../../utils/formatting';
 
-const DATE_FORMATTER = new Intl.DateTimeFormat('ru-RU', {
+const CALENDAR_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const DATE_FORMAT_OPTIONS = {
   day: '2-digit',
   month: '2-digit',
   year: 'numeric',
+} satisfies Intl.DateTimeFormatOptions;
+const DATE_FORMATTER = new Intl.DateTimeFormat('ru-RU', DATE_FORMAT_OPTIONS);
+const CALENDAR_DATE_FORMATTER = new Intl.DateTimeFormat('ru-RU', {
+  ...DATE_FORMAT_OPTIONS,
+  timeZone: 'UTC',
 });
 
 export const statusLabels: Record<DealStatus, string> = {
@@ -70,7 +76,8 @@ export const formatDate = (value?: string | null) => {
   if (Number.isNaN(parsed.getTime())) {
     return '—';
   }
-  return DATE_FORMATTER.format(parsed);
+  const formatter = CALENDAR_DATE.test(value) ? CALENDAR_DATE_FORMATTER : DATE_FORMATTER;
+  return formatter.format(parsed);
 };
 
 export const formatDateTime = (value?: string | null) => {
@@ -104,29 +111,6 @@ export const getDatePlusDays = (days: number) => {
   const month = String(target.getMonth() + 1).padStart(2, '0');
   const day = String(target.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
-};
-
-export const getDeadlineTone = (value?: string | null) => {
-  if (!value) {
-    return 'text-slate-400';
-  }
-  const today = new Date();
-  const deadline = new Date(value);
-  const diffDays = Math.ceil((deadline.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-
-  if (diffDays <= 0) {
-    return 'text-red-700';
-  }
-  if (diffDays <= 3) {
-    return 'text-red-600';
-  }
-  if (diffDays <= 7) {
-    return 'text-orange-600';
-  }
-  if (diffDays <= 14) {
-    return 'text-orange-500';
-  }
-  return 'text-slate-500';
 };
 
 export const formatCurrency = (value?: string) => formatCurrencyRu(value ?? 0);
@@ -281,28 +265,39 @@ export const policyHasUnpaidRecords = (
   return policyPayments.some((payment) => hasUnpaidRecord(payment, allFinancialRecords));
 };
 
-export const getDealDeadlineBadge = (value?: string | null) => {
-  if (!value)
-    return { label: 'Нет срока', className: 'bg-slate-100 text-slate-600 border-slate-200' };
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const deadline = new Date(value);
-  deadline.setHours(0, 0, 0, 0);
-  const diffDays = Math.ceil((deadline.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-  if (diffDays < 0) {
-    return {
-      label: `Просрочено: ${formatDate(value)}`,
-      className: 'bg-rose-50 text-rose-700 border-rose-200',
-    };
-  }
-  if (diffDays <= 3) {
-    return {
-      label: `Скоро: ${formatDate(value)}`,
-      className: 'bg-orange-50 text-orange-700 border-orange-200',
-    };
-  }
-  return {
-    label: formatDate(value),
-    className: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-  };
+const DEADLINE_STYLES = {
+  neutral: { badge: 'bg-slate-100 border-slate-200', text: 'text-slate-600' },
+  overdue: { badge: 'bg-rose-100 border-rose-300', text: 'text-rose-800' },
+  today: { badge: 'bg-rose-50 border-rose-200', text: 'text-rose-700' },
+  soon: { badge: 'bg-orange-50 border-orange-200', text: 'text-orange-700' },
+  upcoming: { badge: 'bg-amber-50 border-amber-200', text: 'text-amber-800' },
+  planned: { badge: 'bg-emerald-50 border-emerald-200', text: 'text-emerald-700' },
+} as const;
+
+const createDeadlineBadge = (label: string, tone: keyof typeof DEADLINE_STYLES) => {
+  const style = DEADLINE_STYLES[tone];
+  return { label, className: `${style.badge} ${style.text}`, textClassName: style.text };
 };
+
+const localCalendarDay = (date: Date) =>
+  Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+
+export const getDealDeadlineBadge = (value?: string | null, neutral = false) => {
+  if (!value) return createDeadlineBadge('Нет срока', 'neutral');
+  const deadline = new Date(value);
+  if (Number.isNaN(deadline.getTime())) return createDeadlineBadge('Нет срока', 'neutral');
+
+  const formattedDate = formatDate(value);
+  if (neutral) return createDeadlineBadge(formattedDate, 'neutral');
+
+  // Compare calendar days, including across daylight-saving changes.
+  const deadlineDay = CALENDAR_DATE.test(value) ? deadline.getTime() : localCalendarDay(deadline);
+  const diffDays = (deadlineDay - localCalendarDay(new Date())) / 86_400_000;
+  if (diffDays < 0) return createDeadlineBadge(`Просрочено: ${formattedDate}`, 'overdue');
+  if (diffDays === 0) return createDeadlineBadge(`Сегодня: ${formattedDate}`, 'today');
+  if (diffDays <= 3) return createDeadlineBadge(`Скоро: ${formattedDate}`, 'soon');
+  if (diffDays <= 14) return createDeadlineBadge(`До 2 недель: ${formattedDate}`, 'upcoming');
+  return createDeadlineBadge(formattedDate, 'planned');
+};
+
+export const getDeadlineTone = (value?: string | null) => getDealDeadlineBadge(value).textClassName;

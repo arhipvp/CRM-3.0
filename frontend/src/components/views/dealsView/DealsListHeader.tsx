@@ -1,13 +1,16 @@
 import type { User } from '../../../types';
 import { IconButton } from '../../common/Button';
+import type { DealClientFilter } from './dealsListTypes';
 import { getUserDisplayName } from './helpers';
 
 interface DealsListHeaderProps {
-  totalCount: number;
+  totalCount: number | null;
   visibleCount: number;
   search: string;
   onSearchChange: (value: string) => void;
   onSearchSubmit: (value?: string) => void;
+  clientFilter: DealClientFilter | null;
+  onClearClientFilter: () => void;
   onRefresh?: () => Promise<void>;
   isRefreshing: boolean;
   executorFilter: string;
@@ -25,6 +28,8 @@ export function DealsListHeader({
   search,
   onSearchChange,
   onSearchSubmit,
+  clientFilter,
+  onClearClientFilter,
   onRefresh,
   isRefreshing,
   executorFilter,
@@ -36,15 +41,13 @@ export function DealsListHeader({
   users,
 }: DealsListHeaderProps) {
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-3 border-b border-slate-200/80 bg-gradient-to-r from-slate-50 via-white to-blue-50/70 px-4 py-3 xl:flex-nowrap">
-      <div className="flex shrink-0 items-baseline gap-2">
-        <span className="text-lg font-semibold text-slate-900 whitespace-nowrap">Сделки</span>
-        <span className="text-sm text-slate-500 whitespace-nowrap">
-          Сделок всего {totalCount}, показано {visibleCount}
+    <div className="flex flex-wrap items-center gap-3 border-b border-slate-200/80 bg-gradient-to-r from-slate-50 via-white to-blue-50/70 px-4 py-3">
+      {totalCount !== null && (
+        <span role="status" className="text-sm text-slate-500 whitespace-nowrap">
+          Загружено {visibleCount} из {totalCount}
         </span>
-      </div>
-
-      <div className="flex shrink-0 items-center gap-3">
+      )}
+      <div className="flex flex-wrap items-center gap-3">
         <label className="flex items-center gap-2 text-xs font-semibold text-slate-500 whitespace-nowrap">
           <input
             id="dealShowClosed"
@@ -53,7 +56,7 @@ export function DealsListHeader({
             onChange={(event) => onShowClosedChange(event.target.checked)}
             className="check"
           />
-          Закрытые
+          Включать закрытые
         </label>
         <label className="flex items-center gap-2 text-xs font-semibold text-slate-500 whitespace-nowrap">
           <input
@@ -63,7 +66,7 @@ export function DealsListHeader({
             onChange={(event) => onShowDeletedChange(event.target.checked)}
             className="check"
           />
-          Удалённые
+          Включать удалённые
         </label>
         <div className="flex min-w-[200px] items-center gap-2">
           <label
@@ -89,7 +92,19 @@ export function DealsListHeader({
         </div>
       </div>
 
-      <div className="ml-auto min-w-[240px] flex-1 xl:max-w-sm">
+      {clientFilter && (
+        <span className="inline-flex max-w-full items-center gap-2 rounded-full bg-sky-50 py-1 pr-1 pl-3 text-sm text-sky-900">
+          <span className="break-words">Клиент: {clientFilter.name}</span>
+          <IconButton
+            icon="close"
+            label={`Снять фильтр по клиенту ${clientFilter.name}`}
+            size="sm"
+            onClick={onClearClientFilter}
+            className="shrink-0 rounded-full"
+          />
+        </span>
+      )}
+      <div className="ml-auto w-full sm:max-w-sm sm:min-w-[220px] sm:flex-1">
         <label htmlFor="dealSearch" className="sr-only">
           Поиск по сделкам
         </label>

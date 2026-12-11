@@ -12,7 +12,7 @@ import {
   updatePolicyDraft,
   updatePolicyRenewed,
 } from '../../api';
-import type { FilterParams, PolicyDraftSaveResult } from '../../api';
+import type { PolicyDraftSaveResult } from '../../api';
 import type { ModalType } from '../../components/app/types';
 import type { PolicyFormValues } from '../../components/forms/addPolicy/types';
 import type { Client, Deal, Payment, Policy, SalesChannel, Statement } from '../../types';
@@ -28,7 +28,6 @@ interface UsePolicyActionsParams {
   payments: Payment[];
   statements: Statement[];
   salesChannels: SalesChannel[];
-  dealFilters: FilterParams;
   setModal: Dispatch<SetStateAction<ModalType>>;
   setError: Dispatch<SetStateAction<string | null>>;
   setIsSyncing: Dispatch<SetStateAction<boolean>>;
@@ -37,10 +36,7 @@ interface UsePolicyActionsParams {
   invalidateDealPoliciesCache: (dealId?: string | null) => void;
   loadDealPolicies: (dealId: string, options?: { force?: boolean }) => Promise<void>;
   mergeDealWithHydratedQuotes: (incomingDeal: Deal, existingDeal?: Deal | null) => Deal;
-  refreshDealsWithSelection: (
-    filters?: FilterParams,
-    options?: { force?: boolean },
-  ) => Promise<Deal[]>;
+  refreshCurrentDeals: () => Promise<Deal[]>;
   syncDealsByIds: (dealIds: (string | null | undefined)[]) => Promise<void>;
   selectDealById: (dealId: string) => void;
   notifyDealEventsChanged: (dealIds: (string | null | undefined)[]) => void;
@@ -59,7 +55,6 @@ export const usePolicyActions = ({
   dealsById,
   policies,
   salesChannels,
-  dealFilters,
   setModal,
   setError,
   setIsSyncing,
@@ -67,7 +62,7 @@ export const usePolicyActions = ({
   invalidateDealsCache,
   invalidateDealPoliciesCache,
   loadDealPolicies,
-  refreshDealsWithSelection,
+  refreshCurrentDeals,
   syncDealsByIds,
   selectDealById,
   notifyDealEventsChanged,
@@ -293,7 +288,7 @@ export const usePolicyActions = ({
           refreshFailed = true;
         }
         try {
-          await refreshDealsWithSelection(dealFilters, { force: true });
+          await refreshCurrentDeals();
         } catch (refreshErr) {
           setError(
             refreshErr instanceof Error ? refreshErr.message : 'Не удалось обновить список сделок',
@@ -313,13 +308,12 @@ export const usePolicyActions = ({
     },
     [
       closePolicyModal,
-      dealFilters,
       invalidateDealPoliciesCache,
       invalidateDealsCache,
       loadDealPolicies,
       mergePolicyDraftResult,
       policySourceFileIds,
-      refreshDealsWithSelection,
+      refreshCurrentDeals,
       selectDealById,
       setError,
       setIsSyncing,
@@ -342,6 +336,7 @@ export const usePolicyActions = ({
           await syncDealsByIds([currentPolicy.dealId]);
           await loadDealPolicies(currentPolicy.dealId, { force: true });
           notifyDealEventsChanged([currentPolicy.dealId]);
+          void refreshCurrentDeals().catch(() => undefined);
         }
         setEditingPolicy(null);
       } catch (err) {
@@ -363,6 +358,7 @@ export const usePolicyActions = ({
       loadDealPolicies,
       mergePolicyDraftResult,
       notifyDealEventsChanged,
+      refreshCurrentDeals,
       resolvePolicy,
       setError,
       setIsSyncing,
@@ -399,6 +395,7 @@ export const usePolicyActions = ({
           await syncDealsByIds([targetDealId]);
           await loadDealPolicies(targetDealId, { force: true });
           notifyDealEventsChanged([targetDealId]);
+          void refreshCurrentDeals().catch(() => undefined);
         }
       } catch (err) {
         setError(formatErrorMessage(err, 'Не удалось удалить полис'));
@@ -410,6 +407,7 @@ export const usePolicyActions = ({
       invalidateDealsCache,
       loadDealPolicies,
       notifyDealEventsChanged,
+      refreshCurrentDeals,
       resolvePolicy,
       setError,
       syncDealsByIds,
@@ -465,6 +463,7 @@ export const usePolicyActions = ({
             .map((dealId) => loadDealPolicies(dealId, { force: true })),
         );
         notifyDealEventsChanged([sourceDealId, targetDealId]);
+        void refreshCurrentDeals().catch(() => undefined);
       } catch (err) {
         setError(formatErrorMessage(err, 'Не удалось перенести полис'));
         throw err;
@@ -478,6 +477,7 @@ export const usePolicyActions = ({
       invalidateDealsCache,
       loadDealPolicies,
       notifyDealEventsChanged,
+      refreshCurrentDeals,
       resolvePolicy,
       setError,
       setIsSyncing,
@@ -504,6 +504,7 @@ export const usePolicyActions = ({
           await syncDealsByIds([targetDealId]);
           await loadDealPolicies(targetDealId, { force: true });
           notifyDealEventsChanged([targetDealId]);
+          void refreshCurrentDeals().catch(() => undefined);
         }
       } catch (err) {
         setError(formatErrorMessage(err, 'Не удалось обновить признак продления полиса'));
@@ -517,6 +518,7 @@ export const usePolicyActions = ({
       invalidateDealsCache,
       loadDealPolicies,
       notifyDealEventsChanged,
+      refreshCurrentDeals,
       resolvePolicy,
       setError,
       setIsSyncing,

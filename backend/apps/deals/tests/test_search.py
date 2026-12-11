@@ -152,6 +152,19 @@ class DealSearchByIdTests(AuthenticatedAPITestCase):
         self.assertIn(str(self.formatted_phone_deal.id), deal_ids)
         self.assertNotIn(str(self.target_deal.id), deal_ids)
 
+    def test_search_finds_deals_by_full_phone_with_spaces(self):
+        for phone in ("79000000001", "+7 (900) 000-00-01", "7 900 000 00 01"):
+            with self.subTest(phone=phone):
+                response = self.api_client.get(
+                    "/api/v1/deals/", {"search": phone}, format="json"
+                )
+
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                self.assertCountEqual(
+                    self._extract_ids(response),
+                    [str(self.target_deal.id), str(self.other_deal.id)],
+                )
+
     def test_search_ignores_short_phone_digit_fragments(self):
         response = self.api_client.get(
             "/api/v1/deals/",

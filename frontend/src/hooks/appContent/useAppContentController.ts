@@ -24,7 +24,7 @@ import { useAppBootstrapShell } from '../../features/app/bootstrap-shell/useAppB
 import { useTaskDealPicker } from '../../features/app/interaction-shell/useTaskDealPicker';
 import { useDealPreviewController } from '../../features/app/interaction-shell/useDealPreviewController';
 import { useAppRouteShell } from '../../features/app/route-shell/useAppRouteShell';
-import { useAppData } from '../useAppData';
+import { getDealsQueryKey, useAppData } from '../useAppData';
 import { useAuthBootstrap } from '../useAuthBootstrap';
 import { useDealFilters } from '../useDealFilters';
 import { useConfirm } from '../useConfirm';
@@ -33,7 +33,6 @@ import { resolveEffectiveSelectedDealId } from '../useSelectedDeal';
 import type { Client, Quote, User } from '../../types';
 import type { FinancialRecordModalState, PaymentModalState } from '../../types';
 import { formatAmountValue, parseAmountValue } from '../../utils/appContent';
-import { runAsyncUiAction } from '../../utils/uiAction';
 import { useClientActions } from './useClientActions';
 import { useDealActions } from './useDealActions';
 import { useDealDetailsData } from './useDealDetailsData';
@@ -50,7 +49,6 @@ export const useAppContentController = () => {
   const [financialRecordModal, setFinancialRecordModal] =
     useState<FinancialRecordModalState | null>(null);
   const [quickTaskDealId, setQuickTaskDealId] = useState<string | null>(null);
-  const [isRefreshingDealsList, setIsRefreshingDealsList] = useState(false);
   const [dealEventsRefreshTokens, setDealEventsRefreshTokens] = useState<Record<string, number>>(
     {},
   );
@@ -70,13 +68,22 @@ export const useAppContentController = () => {
     refreshPoliciesList,
     updatePoliciesList,
     updateAppData,
-    prependTransientDeal,
+    retainDeals,
+    applyClosedDealToList,
     setAppData,
+    resetDealsList,
+    getDealsSessionSignal,
     resetPoliciesState,
     resetPoliciesListState,
     loadMoreDeals,
     dealsHasMore,
     dealsTotalCount,
+    dealsList,
+    dealsListKey,
+    dealsListStatusKey,
+    isDealsListLoading,
+    dealsListError,
+    shouldRetryLoadingMoreDeals,
     policiesList,
     policiesListError,
     loadMorePolicies,
@@ -194,7 +201,7 @@ export const useAppContentController = () => {
     }
   }, [isAuthenticated, location.pathname]);
 
-  const { deepLinkedDealId, isDealsRoute, pendingPostLoginRedirect } = useAppBootstrapShell({
+  const { isDealsRoute, pendingPostLoginRedirect } = useAppBootstrapShell({
     ensureCommissionsDataLoaded,
     ensureFinanceDataLoaded,
     ensureReferenceData,
@@ -221,9 +228,16 @@ export const useAppContentController = () => {
     setDealShowClosed,
     dealOrdering,
     setDealOrdering,
+    dealClientFilter,
     showClientDeals,
+    clearDealClientFilter,
+    resetDealFilters,
     filters: dealFilters,
   } = useDealFilters();
+  const dealsQueryKey = getDealsQueryKey(dealFilters);
+  const isCurrentDealsList = dealsListKey === dealsQueryKey;
+  const isCurrentDealsRequest = dealsListStatusKey === dealsQueryKey;
+  const isCurrentDealsListLoading = !isCurrentDealsRequest || isDealsListLoading;
 
   const effectiveSelectedDealId = useMemo(
     () =>
@@ -258,7 +272,8 @@ export const useAppContentController = () => {
     invalidateDealQuotesCache,
     invalidateDealPoliciesCache,
     cacheDealQuotes,
-    refreshDealsWithSelection,
+    refreshFilteredDeals,
+    refreshCurrentDeals,
     syncDealsByIds,
     handleSelectDeal,
     handleOpenDealPreview,
@@ -275,21 +290,28 @@ export const useAppContentController = () => {
     isPreviewDealQuotesLoading,
   } = useDealDetailsData({
     deals,
-    deepLinkedDealId,
     isAuthenticated,
-    isDealsRoute,
     effectiveSelectedDealId,
     previewDealId: dealPreview.previewDealId,
     dealFilters,
     refreshDeals,
-    invalidateDealsCache,
+    retainDeals,
+    getDealsSessionSignal,
     updateAppData,
     setError,
     clearSelectedDealFocus: dealPreview.clearSelectedDealFocus,
     selectDealById: dealPreview.selectDealById,
     openDealPreviewById: dealPreview.handleOpenDealPreview,
-    setIsRefreshingDealsList,
   });
+
+  const syncChangedDealsByIds = useCallback(
+    async (ids: (string | null | undefined)[]) => {
+      const session = getDealsSessionSignal();
+      await syncDealsByIds(ids);
+      if (!session.aborted && isDealsRoute) void refreshCurrentDeals().catch(() => undefined);
+    },
+    [getDealsSessionSignal, isDealsRoute, refreshCurrentDeals, syncDealsByIds],
+  );
 
   const previewDeal = dealPreview.previewDealId
     ? (dealsById.get(dealPreview.previewDealId) ?? null)
@@ -373,13 +395,14 @@ export const useAppContentController = () => {
               policy.insuredClientId === updated.id ? updated.name : policy.insuredClientName,
           })),
         );
+        void refreshCurrentDeals().catch(() => undefined);
         addNotification('ФИО клиента нормализовано', 'success', 3000);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Не удалось нормализовать ФИО клиента');
         throw err;
       }
     },
-    [addNotification, confirm, setError, updateAppData, updatePoliciesList],
+    [addNotification, confirm, refreshCurrentDeals, setError, updateAppData, updatePoliciesList],
   );
 
   const adjustPaymentsTotals = useCallback(
@@ -452,7 +475,7 @@ export const useAppContentController = () => {
     confirm,
     addNotification,
     invalidateDealsCache,
-    syncDealsByIds,
+    syncDealsByIds: syncChangedDealsByIds,
     adjustPaymentsTotals,
     setPaymentModal,
     setFinancialRecordModal,
@@ -485,7 +508,6 @@ export const useAppContentController = () => {
     payments,
     statements,
     salesChannels,
-    dealFilters,
     setModal,
     setError,
     setIsSyncing,
@@ -494,7 +516,7 @@ export const useAppContentController = () => {
     invalidateDealPoliciesCache,
     loadDealPolicies,
     mergeDealWithHydratedQuotes,
-    refreshDealsWithSelection,
+    refreshCurrentDeals,
     syncDealsByIds,
     selectDealById: dealPreview.selectDealById,
     notifyDealEventsChanged,
@@ -505,13 +527,8 @@ export const useAppContentController = () => {
     if (!isAuthenticated) {
       return;
     }
-    void runAsyncUiAction({
-      action: () => refreshDealsWithSelection(dealFilters),
-      debugLabel: 'Deal search failed',
-      fallbackMessage: 'Ошибка при поиске сделок',
-      setError,
-    });
-  }, [dealFilters, isAuthenticated, refreshDealsWithSelection, setError]);
+    void refreshFilteredDeals(dealFilters).catch(() => undefined);
+  }, [dealFilters, isAuthenticated, isDealsRoute, refreshFilteredDeals]);
 
   const {
     handleAddDeal,
@@ -554,10 +571,12 @@ export const useAppContentController = () => {
     setError,
     setIsSyncing,
     updateAppData,
-    prependTransientDeal,
+    retainDeals,
+    applyClosedDealToList,
+    getDealsSessionSignal,
     invalidateDealsCache,
-    refreshDeals,
-    refreshDealsWithSelection,
+    refreshCurrentDeals,
+    syncDealsByIds,
     selectDealById: dealPreview.selectDealById,
     clearSelectedDealFocus: dealPreview.clearSelectedDealFocus,
     resetDealSelection: dealPreview.resetDealSelection,
@@ -574,10 +593,23 @@ export const useAppContentController = () => {
     setQuickTaskDealId,
   });
 
+  const { resetDealSelection } = dealPreview;
   const handleLogout = useCallback(() => {
     clearTokens();
     setCurrentUser(null);
     setIsAuthenticated(false);
+    setIsSyncing(false);
+    resetDealSelection();
+    const search = new URLSearchParams(location.search);
+    const hasDealTab = location.pathname === '/deals' && search.has('tab');
+    if (search.has('dealId') || search.has('previewDeal') || hasDealTab) {
+      search.delete('dealId');
+      search.delete('previewDeal');
+      if (hasDealTab) search.delete('tab');
+      navigate({ pathname: location.pathname, search: search.toString() }, { replace: true });
+    }
+    resetDealFilters();
+    resetDealsList();
     resetPoliciesState();
     resetPoliciesListState();
     setAppData({
@@ -591,11 +623,25 @@ export const useAppContentController = () => {
       tasks: [],
       users: [],
     });
-  }, [resetPoliciesListState, resetPoliciesState, setAppData, setCurrentUser, setIsAuthenticated]);
+  }, [
+    location.pathname,
+    location.search,
+    navigate,
+    resetDealFilters,
+    resetDealSelection,
+    resetDealsList,
+    resetPoliciesListState,
+    resetPoliciesState,
+    setAppData,
+    setCurrentUser,
+    setIsAuthenticated,
+    setIsSyncing,
+  ]);
 
   const routeData = useMemo<AppRouteDataBundle>(
     () => ({
       deals,
+      dealsList: isCurrentDealsList ? dealsList : [],
       clients,
       clientDuplicateHints,
       policies,
@@ -610,6 +656,8 @@ export const useAppContentController = () => {
     }),
     [
       deals,
+      dealsList,
+      isCurrentDealsList,
       clients,
       clientDuplicateHints,
       policies,
@@ -626,11 +674,21 @@ export const useAppContentController = () => {
 
   const handleShowClientDeals = useCallback(
     (clientId: string) => {
+      const client = clientsById.get(clientId);
+      if (!client) return;
       dealPreview.resetDealSelection();
-      showClientDeals(clientId);
+      showClientDeals({ id: client.id, name: client.name }, { includeClosed: true });
       navigate('/deals');
     },
-    [dealPreview, navigate, showClientDeals],
+    [clientsById, dealPreview, navigate, showClientDeals],
+  );
+
+  const handleDealClientFilterChange = useCallback(
+    (client: Pick<Client, 'id' | 'name'> | null) => {
+      if (client) showClientDeals(client);
+      else clearDealClientFilter();
+    },
+    [clearDealClientFilter, showClientDeals],
   );
 
   const routeDealsActions = useMemo<AppRouteDealsActions>(
@@ -655,6 +713,10 @@ export const useAppContentController = () => {
       onUpdateDeal: handleUpdateDeal,
       onRefreshDeal: handleRefreshSelectedDeal,
       onRefreshDealsList: handleRefreshDealsList,
+      onRetryDealsList:
+        isCurrentDealsRequest && shouldRetryLoadingMoreDeals
+          ? loadMoreDeals
+          : handleRefreshDealsList,
       onPinDeal: handlePinDeal,
       onUnpinDeal: handleUnpinDeal,
       onPostponeDeal: handlePostponeDeal,
@@ -725,6 +787,9 @@ export const useAppContentController = () => {
       handlePolicyDraftReady,
       handlePostponeDeal,
       handleRefreshDealsList,
+      isCurrentDealsRequest,
+      loadMoreDeals,
+      shouldRetryLoadingMoreDeals,
       handleRefreshSelectedDeal,
       handleRefreshSelectedDealPolicies,
       handleReopenDeal,
@@ -790,14 +855,20 @@ export const useAppContentController = () => {
       onDealShowClosedChange: setDealShowClosed,
       dealOrdering,
       onDealOrderingChange: setDealOrdering,
+      dealClientFilter,
+      onDealClientFilterChange: handleDealClientFilterChange,
+      dealsQueryKey,
     }),
     [
       applyDealSearch,
+      dealClientFilter,
+      dealsQueryKey,
       dealExecutorFilter,
       dealOrdering,
       dealSearchInput,
       dealShowClosed,
       dealShowDeleted,
+      handleDealClientFilterChange,
       setDealExecutorFilter,
       setDealOrdering,
       setDealSearchInput,
@@ -822,10 +893,12 @@ export const useAppContentController = () => {
       statementsHasMore,
       isLoadingMoreStatements,
       onLoadMoreDeals: loadMoreDeals,
-      dealsHasMore,
-      dealsTotalCount,
-      isLoadingMoreDeals,
-      isRefreshingDealsList,
+      dealsHasMore: isCurrentDealsList && dealsHasMore,
+      dealsTotalCount: isCurrentDealsList ? dealsTotalCount : 0,
+      isLoadingMoreDeals: isCurrentDealsList && isLoadingMoreDeals,
+      isRefreshingDealsList: isCurrentDealsListLoading,
+      isDealsListLoading: isCurrentDealsListLoading,
+      dealsListError: isCurrentDealsRequest ? dealsListError : null,
       onLoadMorePolicies: loadMorePolicies,
       policiesHasMore,
       isLoadingMorePolicies,
@@ -841,6 +914,7 @@ export const useAppContentController = () => {
     }),
     [
       dealsHasMore,
+      dealsListError,
       dealsTotalCount,
       ensureCommissionsDataLoaded,
       ensureFinanceDataLoaded,
@@ -857,7 +931,9 @@ export const useAppContentController = () => {
       isLoadingMorePolicies,
       isPoliciesListLoading,
       policiesListError,
-      isRefreshingDealsList,
+      isCurrentDealsList,
+      isCurrentDealsListLoading,
+      isCurrentDealsRequest,
       isSelectedDealQuotesLoading,
       isSelectedDealTasksLoading,
       isTasksLoading,
@@ -942,7 +1018,7 @@ export const useAppContentController = () => {
       tasks,
       users,
       currentUser,
-      sortedDeals: deals,
+      sortedDeals: routeData.dealsList,
       onSelectDeal: handleSelectDeal,
       onCloseDeal: handleCloseDeal,
       onReopenDeal: handleReopenDeal,
