@@ -293,10 +293,10 @@ export const getDealDeadlineBadge = (value?: string | null, neutral = false) => 
   // Compare calendar days, including across daylight-saving changes.
   const deadlineDay = CALENDAR_DATE.test(value) ? deadline.getTime() : localCalendarDay(deadline);
   const diffDays = (deadlineDay - localCalendarDay(new Date())) / 86_400_000;
-  if (diffDays < 0) return createDeadlineBadge(`Просрочено: ${formattedDate}`, 'overdue');
-  if (diffDays === 0) return createDeadlineBadge(`Сегодня: ${formattedDate}`, 'today');
-  if (diffDays <= 3) return createDeadlineBadge(`Скоро: ${formattedDate}`, 'soon');
-  if (diffDays <= 14) return createDeadlineBadge(`До 2 недель: ${formattedDate}`, 'upcoming');
+  if (diffDays < 0) return createDeadlineBadge(formattedDate, 'overdue');
+  if (diffDays === 0) return createDeadlineBadge(formattedDate, 'today');
+  if (diffDays <= 3) return createDeadlineBadge(formattedDate, 'soon');
+  if (diffDays <= 14) return createDeadlineBadge(formattedDate, 'upcoming');
   return createDeadlineBadge(formattedDate, 'planned');
 };
 
