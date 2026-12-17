@@ -12,7 +12,7 @@ import tempfile
 import time
 from copy import deepcopy
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from pathlib import Path
@@ -29,7 +29,7 @@ from docx import Document
 from PIL import Image, ImageOps, UnidentifiedImageError
 from PyPDF2 import PdfReader
 
-from .polza_history import recover_answer, request_fingerprint
+from .polza_history import recover_answer
 from .recognition_stream import IDLE_SECONDS, stream_answer
 
 logger = logging.getLogger(__name__)
@@ -1610,13 +1610,7 @@ def _chat_request(
         if history is not None:
             # Never look up the verification response by the first pass ID.
             history.generation_id = None
-            fingerprint = request_fingerprint(messages)
-            sent_at = datetime.now(timezone.utc)
-            metadata = {
-                "stage": stage,
-                "fingerprint": fingerprint,
-                "sent_at": sent_at.isoformat(),
-            }
+            metadata = {"stage": stage}
         run.emit(
             "request",
             **metadata,
@@ -1635,6 +1629,13 @@ def _chat_request(
                 or isinstance(exc, (TimeoutError, ConnectionError))
             ):
                 raise
+            if not history.generation_id:
+                run.emit(
+                    "warning",
+                    message="Восстановление пропущено. Поток Polza.ai не передал ID генерации.",
+                    stage=stage,
+                )
+                raise
             run.remaining()
             if run.on_stage:
                 run.on_stage("recovering")
@@ -1646,8 +1647,6 @@ def _chat_request(
             recovered = recover_answer(
                 api_key=api_key,
                 model=model,
-                fingerprint=fingerprint,
-                sent_at=sent_at,
                 generation_id=history.generation_id,
                 run=run,
             )

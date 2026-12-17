@@ -218,11 +218,32 @@ class RecognitionFallbackTests(SimpleTestCase):
             [30, 30],
         )
 
+    @staticmethod
+    def interrupted_stream():
+        yield chunk(id="gen_first")
+        raise TimeoutError()
+
+    @patch("apps.policies.ai_service.recover_answer")
+    def test_extraction_without_id_skips_history(self, history):
+        timeout = openai.APITimeoutError(
+            request=httpx.Request("POST", "https://polza.ai/api/v1/chat/completions")
+        )
+        result = self.stream(timeout, recover=True, base_url="https://polza.ai/api/v1")
+        history.assert_not_called()
+        self.assertEqual(self.events, ["extracting"])
+        self.assertEqual(result["results"][0]["error"]["code"], "ai_timeout")
+        self.assertTrue(
+            any(
+                kind == "warning" and "ID генерации" in data["message"]
+                for kind, data in self.journal
+            )
+        )
+
     @patch("apps.policies.ai_service.recover_answer")
     def test_recovered_first_answer_skips_paid_verification(self, history):
         history.return_value = answer()
         result = self.stream(
-            TimeoutError(), recover=True, base_url="https://polza.ai/api/v1/"
+            self.interrupted_stream(), recover=True, base_url="https://polza.ai/api/v1/"
         )
         self.assertEqual(self.events, ["extracting", "recovering"])
         self.assertEqual(result, self.drafts[0])
@@ -231,15 +252,10 @@ class RecognitionFallbackTests(SimpleTestCase):
             result["verification"], {"status": "unverified", "reason": "recovered"}
         )
         history.assert_called_once()
-        self.assertIsNone(history.call_args.kwargs["generation_id"])
+        self.assertEqual(history.call_args.kwargs["generation_id"], "gen_first")
         request = next(d for k, d in self.journal if k == "request")
-        self.assertEqual(
-            request["fingerprint"], history.call_args.kwargs["fingerprint"]
-        )
+        self.assertNotIn("fingerprint", request)
         self.assertEqual(request["stage"], "extracting")
-        self.assertEqual(
-            request["sent_at"], history.call_args.kwargs["sent_at"].isoformat()
-        )
         self.assertEqual(
             [d for k, d in self.journal if k == "recovered"],
             [{"stage": "extracting", "text": answer()}],
@@ -279,14 +295,13 @@ class RecognitionFallbackTests(SimpleTestCase):
         def extraction():
             yield chunk(answer(), "stop", id="gen_first")
 
-        history.return_value = answer(number="INVALID", amount=-100)
         result = self.stream(
             extraction(),
             TimeoutError(),
             recover=True,
             base_url="https://polza.ai/api/v1",
         )
-        self.assertIsNone(history.call_args.kwargs["generation_id"])
+        history.assert_not_called()
         self.assertNotIn("recovered", result)
         self.assertEqual(result["verification"]["status"], "unverified")
         self.assertEqual(result["results"], self.drafts[0]["results"])
@@ -314,8 +329,12 @@ class RecognitionFallbackTests(SimpleTestCase):
             with self.subTest(content=content):
                 history.return_value = content
                 result = self.stream(
-                    TimeoutError(), recover=True, base_url="https://polza.ai/api/v1"
+                    self.interrupted_stream(),
+                    recover=True,
+                    base_url="https://polza.ai/api/v1",
                 )
+                history.assert_called_once()
+                history.reset_mock()
                 self.assertFalse(self.drafts)
                 self.assertNotIn("recovered", result)
                 self.assertEqual(result["results"][0]["status"], "error")

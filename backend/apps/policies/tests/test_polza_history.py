@@ -1,5 +1,4 @@
 from contextlib import nullcontext
-from datetime import datetime, timezone
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
@@ -13,7 +12,6 @@ class PolzaHistoryTests(SimpleTestCase):
         self.run = Mock()
         self.run.remaining.return_value = 600
         self.now = 0
-        self.sent = datetime(2026, 1, 1, tzinfo=timezone.utc)
         self.messages = [{"role": "user", "content": "Полис №1"}]
         self.credential = uuid4().hex
         self.enterContext(
@@ -43,9 +41,7 @@ class PolzaHistoryTests(SimpleTestCase):
         answer = history.recover_answer(
             api_key=self.credential,
             model="qwen",
-            fingerprint=history.request_fingerprint(self.messages),
             generation_id=gid,
-            sent_at=self.sent,
             run=self.run,
         )
         self.assertNotIn(self.credential, str(self.run.emit.call_args_list))
@@ -85,14 +81,6 @@ class PolzaHistoryTests(SimpleTestCase):
             **overrides,
         }
 
-    def listing(self):
-        return {
-            "items": [
-                {"id": gid, "model": "qwen", "createdAt": self.sent.isoformat()}
-                for gid in ["gen_2", "gen_1"]
-            ]
-        }
-
     def test_id_reads_only_detail_and_log(self):
         self.assertEqual(self.recover(self.detail(), self.log()), '{"id":1}')
         self.assertEqual(
@@ -100,46 +88,25 @@ class PolzaHistoryTests(SimpleTestCase):
             [history._HISTORY + "/gen_1", history._HISTORY + "/gen_1/log"],
         )
 
-    def test_concurrent_requests_need_exact_request_match(self):
-        self.assertEqual(
-            self.recover(
-                self.listing(),
-                self.detail("gen_2"),
-                self.log("gen_2", messages=[{"role": "user", "content": "Полис №2"}]),
-                self.detail(),
-                self.log(),
-                gid=None,
-            ),
-            '{"id":1}',
-        )
-        params = self.client.stream.call_args_list[0].kwargs["params"]
-        self.assertLess(datetime.fromisoformat(params["dateFrom"]), self.sent)
-        self.assertGreater(datetime.fromisoformat(params["dateTo"]), self.sent)
+    def test_text_differences_do_not_block_id_match(self):
+        for request in [
+            {"model": "qwen", "messages": [{"role": "user", "content": "PRIVATE"}]},
+            {"model": "qwen", "stream": True},
+        ]:
+            with self.subTest(request=request):
+                self.assertEqual(
+                    self.recover(self.detail(), self.log(request=request)), '{"id":1}'
+                )
 
-    def test_ambiguous_or_incomplete_listing_fails_closed(self):
-        self.assertIsNone(
-            self.recover(
-                self.listing(),
-                self.detail("gen_2"),
-                self.log("gen_2"),
-                self.detail(),
-                self.log(),
-                gid=None,
-            )
-        )
-        self.assertIsNone(
-            self.recover({**self.listing(), "meta": {"totalPages": 2}}, gid=None)
-        )
-        self.assertIsNone(
-            self.recover({**self.listing(), "pagination": {"total": 3}}, gid=None)
-        )
-        self.assertIsNone(self.recover(self.detail(responseMode="sync")))
+    def test_no_history_requests_without_valid_id(self):
+        for gid in (None, "", "gen_", "invalid"):
+            self.assertIsNone(self.recover(gid=gid))
+        self.client.stream.assert_not_called()
 
     def test_truncated_or_mismatched_response_rejected(self):
         for log in (
             self.log(isTruncated=True),
             self.log("gen_2"),
-            self.log(messages=[{"role": "user", "content": "PRIVATE"}]),
             self.log(response={"choices": [{"finishReason": "length"}]}),
             self.log(request={"model": "other", "messages": self.messages}),
         ):
@@ -178,13 +145,3 @@ class PolzaHistoryTests(SimpleTestCase):
         self.client.stream.assert_not_called()
         self.assertIsNone(self.recover(httpx.Response(302)))
         self.assertIsNone(self.recover(httpx.Response(403)))
-
-    def test_fingerprint_covers_image_bytes_and_ignores_key_order(self):
-        fingerprint = history.request_fingerprint
-        self.assertEqual(
-            fingerprint(self.messages),
-            fingerprint([{"content": "Полис №1", "role": "user"}]),
-        )
-        self.assertNotEqual(
-            fingerprint([{"image_url": "AAA"}]), fingerprint([{"image_url": "BBB"}])
-        )

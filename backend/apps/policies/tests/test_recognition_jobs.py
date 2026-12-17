@@ -1,6 +1,7 @@
 import subprocess
 from datetime import timedelta
 from unittest.mock import patch
+from urllib.parse import quote
 from uuid import uuid4
 
 import httpx
@@ -269,6 +270,7 @@ class RecognitionJobTests(AuthenticatedAPITestCase):
         Deal.objects.filter(pk=self.deal.pk).update(drive_folder_id="folder")
         service = "apps.policies.services.recognition"
         paths = []
+        link = "https://example.org/полис"
 
         def broken():
             yield chunk('{"policy":', id="gen_test")
@@ -279,6 +281,10 @@ class RecognitionJobTests(AuthenticatedAPITestCase):
             self.assertEqual(self.detail(job).data["stage"], "recovering")
             paths.append(request.url.path)
             if request.url.path.endswith("/log"):
+                messages = create.call_args.kwargs["messages"]
+                user = messages[-1]
+                self.assertIn(link, user["content"])
+                encoded = user["content"].replace(link, quote(link, safe=":/"))
                 choice = {
                     "finishReason": "stop",
                     "message": {
@@ -294,7 +300,7 @@ class RecognitionJobTests(AuthenticatedAPITestCase):
                         "isTruncated": False,
                         "request": {
                             "model": "test-model",
-                            "messages": create.call_args.kwargs["messages"],
+                            "messages": [*messages[:-1], {**user, "content": encoded}],
                         },
                         "response": {"choices": [choice]},
                     },
@@ -316,7 +322,10 @@ class RecognitionJobTests(AuthenticatedAPITestCase):
                 return_value={"a": {"name": "a.docx"}},
             ),
             patch(f"{service}.download_drive_file", return_value=b"data"),
-            patch(f"{service}.extract_text_from_bytes", return_value="Полис DEMO-1"),
+            patch(
+                f"{service}.extract_text_from_bytes",
+                return_value=f"Полис DEMO-1 {link}",
+            ),
             patch("apps.policies.ai_service.openai.OpenAI") as sdk,
             patch("apps.policies.polza_history.httpx.Client", return_value=client),
         ):
