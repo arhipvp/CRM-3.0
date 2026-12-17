@@ -13,6 +13,7 @@ from apps.deals.models import Bank, InsuranceCompany, InsuranceType
 from ..ai_service import (
     PolicyRecognitionError,
     PolicyRecognitionRun,
+    PolicyRecovery,
     extract_text_from_bytes,
     is_image_filename,
     is_pdf_filename,
@@ -40,6 +41,7 @@ def recognize_policy_files(
     on_stage: Callable[[str], None] | None = None,
     on_draft: Callable[[dict], None] | None = None,
     on_event: EventCallback | None = None,
+    recover_from_history: bool = False,
 ) -> dict:
     if on_event:
         on_event("processing", {"message": "Поиск документов в папке сделки"})
@@ -213,6 +215,7 @@ def recognize_policy_files(
             on_stage=on_stage,
             on_draft=on_draft,
             on_event=on_event,
+            recover_from_history=recover_from_history,
         )
 
     return {"results": results}
@@ -229,6 +232,7 @@ def _recognition_payload(
     on_stage: Callable[[str], None] | None,
     on_draft: Callable[[dict], None] | None,
     on_event: EventCallback | None = None,
+    recover_from_history: bool = False,
 ) -> dict:
     combined_text = "\n\n".join(
         f"Файл {file_data['name']}:\n{file_data['text']}"
@@ -266,6 +270,9 @@ def _recognition_payload(
                 else "vision" if needs_vision else "text"
             ),
         )
+    recovery = (
+        PolicyRecovery() if recover_from_history and deadline is not None else None
+    )
     draft_payload: dict | None = None
 
     def save_draft(draft: dict) -> None:
@@ -283,6 +290,9 @@ def _recognition_payload(
             "results": draft_results,
             "verification": {"status": "unverified", "reason": "timeout"},
         }
+        if recovery and recovery.recovered_stage == "extracting":
+            draft_payload["verification"]["reason"] = "recovered"
+            draft_payload["recovered"] = True
         if on_draft:
             on_draft(draft_payload)
 
@@ -293,7 +303,7 @@ def _recognition_payload(
     }
     if deadline is not None:
         options["run"] = PolicyRecognitionRun(
-            deadline, on_stage, save_draft, on_event=on_event
+            deadline, on_stage, save_draft, on_event=on_event, recovery=recovery
         )
 
     try:
@@ -322,10 +332,19 @@ def _recognition_payload(
         )
         return {"results": results}
 
+    if recovery and recovery.recovered_stage == "extracting":
+        # The validated first response was saved via on_draft. Fail closed if absent.
+        if draft_payload is None or not draft_payload.get("recovered"):
+            raise PolicyRecognitionError("Не удалось восстановить черновик полиса.")
+        return draft_payload
+
     _append_parsed_files(results, downloaded_files, data, needs_vision, has_text)
+    payload = {"results": results}
     if deadline is not None:
-        return {"results": results, "verification": {"status": "verified"}}
-    return {"results": results}
+        payload["verification"] = {"status": "verified"}
+    if recovery and recovery.recovered_stage == "verifying":
+        payload["recovered"] = True
+    return payload
 
 
 def _fallback_reason(error: PolicyRecognitionError) -> str | None:

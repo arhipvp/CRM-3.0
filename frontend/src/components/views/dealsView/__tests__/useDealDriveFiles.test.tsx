@@ -272,6 +272,31 @@ describe('useDealDriveFiles', () => {
     expect(resultRef.current?.recognitionProgress?.stage).toBe('failed');
   });
 
+  it.each([true, false])(
+    'opens recovered results without another POST, manual review required %s',
+    async (requiresReview) => {
+      const onPolicyDraftReady = vi.fn();
+      vi.mocked(fetchLatestPolicyRecognition).mockResolvedValueOnce({
+        ...completed,
+        result: {
+          results: completed.result!.results,
+          recovered: true,
+          verification: requiresReview
+            ? { status: 'unverified', reason: 'recovered' }
+            : { status: 'verified' },
+        },
+      });
+      const { resultRef } = renderDriveHook(createDeal(), { onPolicyDraftReady });
+      await waitFor(() => expect(resultRef.current?.recognitionProgress?.recovered).toBe(true));
+      act(() => resultRef.current?.recognitionProgress?.openDraft?.());
+      expect(onPolicyDraftReady.mock.calls[0][5]).toMatchObject({
+        recovered: true,
+        requiresReview,
+      });
+      expect(recognizeDealPoliciesMock).not.toHaveBeenCalled();
+    },
+  );
+
   it('restores a draft on demand without a new POST and hides it after saving', async () => {
     const onPolicyDraftReady = vi.fn();
     vi.mocked(fetchLatestPolicyRecognition).mockResolvedValue(completed);

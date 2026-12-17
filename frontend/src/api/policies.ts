@@ -320,6 +320,7 @@ export async function deletePolicy(id: string): Promise<void> {
 function mapRecognitionPayload(payload: PolicyRecognitionPayload): PolicyRecognitionPayload {
   const rawResults: unknown[] = Array.isArray(payload?.results) ? payload.results : [];
   return {
+    ...(payload.recovered === true && { recovered: true }),
     ...(payload.verification && { verification: payload.verification }),
     results: rawResults.map((raw) => {
       const item = raw as Record<string, unknown>;

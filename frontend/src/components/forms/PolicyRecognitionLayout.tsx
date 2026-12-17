@@ -33,7 +33,10 @@ export function PolicyRecognitionLayout({ context, children }: Props) {
             setExpanded(false);
           }}
         >
-          Черновик готов · {collapsed ? 'Открыть журнал' : 'Свернуть журнал'}
+          {context.recovered
+            ? 'Ответ восстановлен из журнала Polza.ai без повторного запроса'
+            : 'Черновик готов'}{' '}
+          · {collapsed ? 'Открыть журнал' : 'Свернуть журнал'}
         </button>
       )}
       {!collapsed && !fullWidth && (

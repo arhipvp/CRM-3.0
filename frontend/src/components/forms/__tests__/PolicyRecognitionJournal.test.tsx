@@ -82,6 +82,39 @@ describe('PolicyRecognitionJournal', () => {
     expect(read.mock.calls.map((call) => call[1])).toEqual([0, 1, 2]);
   });
 
+  it.each(['extracting', 'verifying'])(
+    'keeps the recovered %s answer separate from the interrupted response',
+    async (stage) => {
+      const text = '{"полис":1}';
+      read.mockResolvedValueOnce({
+        events: [
+          event(1, 'response_delta', { text: '{"полис":' }),
+          event(2, 'stage', { stage: 'recovering' }),
+          event(3, 'recovered', { stage, text }),
+        ],
+        next_after: 3,
+        has_more: false,
+        status: 'succeeded',
+      });
+      render(<PolicyRecognitionJournal {...props} jobId="one" stage="completed" />);
+      await tick();
+      expect(screen.getByText('Восстановление ответа')).toBeVisible();
+      expect(screen.getByText('{"полис":')).toBeVisible();
+      expect(screen.getByText(text)).toBeVisible();
+      expect(
+        screen.getByRole('button', {
+          name:
+            stage === 'verifying'
+              ? 'Ответ самопроверки из журнала Polza.ai'
+              : 'Первичный ответ из журнала Polza.ai',
+        }),
+      ).toBeVisible();
+      fireEvent.click(screen.getAllByRole('button', { name: 'Копировать' }).at(-1)!);
+      await tick();
+      expect(copyToClipboard).toHaveBeenLastCalledWith(text);
+    },
+  );
+
   it('shows a stalled connection, reconnects and clears content on access loss', async () => {
     const request = event(7, 'request', { model: 'Qwen', messages: [] });
     request.created_at = new Date(Date.now() - 31000).toISOString();

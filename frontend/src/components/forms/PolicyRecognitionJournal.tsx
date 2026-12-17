@@ -18,6 +18,7 @@ const stages: Record<string, string> = {
   preparing: 'Подготовка документов',
   extracting: 'Распознавание полиса',
   verifying: 'Самопроверка данных',
+  recovering: 'Восстановление ответа',
   completed: 'Черновик готов',
   failed: 'Ошибка распознавания',
 };
@@ -48,6 +49,10 @@ function groupEvents(events: PolicyRecognitionEvent[]) {
         );
       }
       if (kind === 'stage') {
+        if (data.stage === 'recovering') {
+          lastData = undefined;
+          response = undefined;
+        }
         if (typeof data.budget_seconds === 'number') budget = data.budget_seconds;
         if (data.stage === 'preparing') startedAt = event.created_at;
         stageRow = { ...event, data: { ...data } };
@@ -69,7 +74,7 @@ function groupEvents(events: PolicyRecognitionEvent[]) {
       lastData = event.created_at;
       continue;
     }
-    if (kind === 'response_end') {
+    if (kind === 'response_end' || kind === 'recovered') {
       response = undefined;
       lastData = undefined;
     }
@@ -138,6 +143,19 @@ function Entry({ event }: { event: PolicyRecognitionEvent }) {
         )}
       </div>
     );
+  if (kind === 'recovered') {
+    return (
+      <TextBlock
+        live
+        label={
+          data.stage === 'verifying'
+            ? 'Ответ самопроверки из журнала Polza.ai'
+            : 'Первичный ответ из журнала Polza.ai'
+        }
+        text={String(data.text ?? '')}
+      />
+    );
+  }
   if (kind === 'request') {
     const { messages, ...options } = data;
     const roles: Record<string, string> = {
@@ -228,7 +246,9 @@ function Journal({ jobId, stage, since, error, expanded, onToggleExpanded }: Jou
     if (following && list) list.scrollTop = list.scrollHeight;
   }, [following, rows, error, expanded]);
   const idle =
-    lastData && !done ? Math.max(0, Math.floor((now - Date.parse(lastData)) / 1000)) : null;
+    lastData && !done && stage !== 'recovering'
+      ? Math.max(0, Math.floor((now - Date.parse(lastData)) / 1000))
+      : null;
   const start = startedAt ? Date.parse(startedAt) : since;
   const end = done && events.length ? Date.parse(events[events.length - 1].created_at) : now;
   return (

@@ -348,7 +348,8 @@ describe('recognizeDealPolicies', () => {
     };
     const result = {
       results: [{ file_id: 'p', status: 'parsed', data: {}, transcript: 'hidden' }],
-      verification: { status: 'unverified', reason: 'timeout' },
+      recovered: true,
+      verification: { status: 'unverified', reason: 'recovered' },
     };
     const fetchMock = vi
       .fn()
@@ -366,6 +367,7 @@ describe('recognizeDealPolicies', () => {
     );
     const done = await fetchPolicyRecognitionJob(job.id, signal);
     expect(fetchMock.mock.calls[2][0]).toBe('/api/v1/external-jobs/job-1/');
+    expect(done.result?.recovered).toBe(true);
     expect(done.result?.verification).toEqual(result.verification);
     expect(done.result?.results[0]).toMatchObject({ fileId: 'p', status: 'parsed' });
     expect(done.result?.results[0]).not.toHaveProperty('transcript');

@@ -79,7 +79,11 @@ def enqueue_recognition(user, deal, file_ids):
     job = create_external_job(
         kind=KIND,
         user=user,
-        payload={"deal_id": str(deal.pk), "file_ids": list(dict.fromkeys(file_ids))},
+        payload={
+            "deal_id": str(deal.pk),
+            "file_ids": list(dict.fromkeys(file_ids)),
+            "recover_from_history": True,
+        },
     )
     RecognitionEventWriter(job.pk)(
         "stage", {"stage": "queued", "files": len(job.payload["file_ids"])}
@@ -223,6 +227,7 @@ def execute_recognition(job_id):
                 on_stage=report_stage,
                 on_draft=store_draft,
                 on_event=events,
+                recover_from_history=job.payload.get("recover_from_history") is True,
             )
         finally:
             events.flush()

@@ -114,11 +114,11 @@ class RecognitionFallbackTests(SimpleTestCase):
         self.assertEqual(result["results"][1]["error"]["code"], "ai_timeout")
         self.assertNotIn("verification", result)
 
-    def stream(self, *streams, files=None):
+    def stream(self, *streams, files=None, recover=False, base_url="url"):
         self.journal = []
         with patch(
             "apps.policies.ai_service._resolve_ai_client_config",
-            return_value=("key", "url", "model"),
+            return_value=("key", base_url, "model"),
         ), patch("apps.policies.ai_service.openai.OpenAI") as sdk:
             create = sdk.return_value.chat.completions.create
             create.side_effect = streams
@@ -132,6 +132,7 @@ class RecognitionFallbackTests(SimpleTestCase):
                 on_draft=self.drafts.append,
                 on_stage=self.events.append,
                 on_event=lambda kind, data: self.journal.append((kind, data)),
+                recover_from_history=recover,
             )
             self.assertEqual(create.call_count, len(streams))
             return result
@@ -216,6 +217,109 @@ class RecognitionFallbackTests(SimpleTestCase):
             ],
             [30, 30],
         )
+
+    @patch("apps.policies.ai_service.recover_answer")
+    def test_recovered_first_answer_skips_paid_verification(self, history):
+        history.return_value = answer()
+        result = self.stream(
+            TimeoutError(), recover=True, base_url="https://polza.ai/api/v1/"
+        )
+        self.assertEqual(self.events, ["extracting", "recovering"])
+        self.assertEqual(result, self.drafts[0])
+        self.assertTrue(result["recovered"])
+        self.assertEqual(
+            result["verification"], {"status": "unverified", "reason": "recovered"}
+        )
+        history.assert_called_once()
+        self.assertIsNone(history.call_args.kwargs["generation_id"])
+        request = next(d for k, d in self.journal if k == "request")
+        self.assertEqual(
+            request["fingerprint"], history.call_args.kwargs["fingerprint"]
+        )
+        self.assertEqual(request["stage"], "extracting")
+        self.assertEqual(
+            request["sent_at"], history.call_args.kwargs["sent_at"].isoformat()
+        )
+        self.assertEqual(
+            [d for k, d in self.journal if k == "recovered"],
+            [{"stage": "extracting", "text": answer()}],
+        )
+
+    @patch("apps.policies.ai_service.recover_answer")
+    def test_verification_recovers_only_its_own_stream(self, history):
+        def extraction():
+            yield chunk(answer(), "stop", id="gen_first")
+
+        def verification():
+            yield chunk("incomplete", id="gen_second")
+            raise ConnectionError("broken")
+
+        history.return_value = answer(number="CHECKED")
+        result = self.stream(
+            extraction(),
+            verification(),
+            recover=True,
+            base_url="https://polza.ai/api/v1",
+        )
+        self.assertTrue(result["recovered"])
+        self.assertEqual(result["verification"], {"status": "verified"})
+        self.assertEqual(
+            result["results"][0]["data"]["policy"]["policy_number"], "CHECKED"
+        )
+        self.assertEqual(history.call_args.kwargs["generation_id"], "gen_second")
+        self.assertEqual(self.events, ["extracting", "verifying", "recovering"])
+        self.assertEqual(
+            [d["stage"] for k, d in self.journal if k == "recovered"], ["verifying"]
+        )
+
+    @patch("apps.policies.ai_service.recover_answer")
+    def test_verification_without_frames_does_not_reuse_first_id_or_replace_valid_draft(
+        self, history
+    ):
+        def extraction():
+            yield chunk(answer(), "stop", id="gen_first")
+
+        history.return_value = answer(number="INVALID", amount=-100)
+        result = self.stream(
+            extraction(),
+            TimeoutError(),
+            recover=True,
+            base_url="https://polza.ai/api/v1",
+        )
+        self.assertIsNone(history.call_args.kwargs["generation_id"])
+        self.assertNotIn("recovered", result)
+        self.assertEqual(result["verification"]["status"], "unverified")
+        self.assertEqual(result["results"], self.drafts[0]["results"])
+
+    @patch("apps.policies.ai_service.recover_answer")
+    def test_no_history_for_old_jobs_other_hosts_and_rejected_requests(self, history):
+        self.stream(TimeoutError(), base_url="https://polza.ai/api/v1")
+        self.stream(TimeoutError(), recover=True, base_url="https://example.invalid/v1")
+        error = Exception("Unauthorized")
+        error.status_code = 401
+        self.stream(error, recover=True, base_url="https://polza.ai/api/v1")
+        history.assert_not_called()
+
+    @patch("apps.policies.ai_service.recover_answer")
+    def test_invalid_or_missing_log_does_not_create_draft(self, history):
+        for content in [
+            None,
+            answer()[:-1],
+            answer() + " trailing",
+            answer(start="2026-02-31"),
+            answer(vin="INVALID"),
+            answer(amount=0),
+            "{}",
+        ]:
+            with self.subTest(content=content):
+                history.return_value = content
+                result = self.stream(
+                    TimeoutError(), recover=True, base_url="https://polza.ai/api/v1"
+                )
+                self.assertFalse(self.drafts)
+                self.assertNotIn("recovered", result)
+                self.assertEqual(result["results"][0]["status"], "error")
+                self.assertNotIn("recovered", [k for k, _ in self.journal])
 
     def test_complete_draft_survives_disconnect(self):
         def broken():

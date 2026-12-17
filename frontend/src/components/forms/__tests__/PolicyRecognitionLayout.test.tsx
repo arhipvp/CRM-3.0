@@ -19,7 +19,7 @@ it('locks editing and submitting until completion, then keeps changes when toggl
     onSaved: vi.fn(),
   };
   const form = (stage: PolicyRecognitionContext['stage']) => (
-    <PolicyRecognitionLayout context={{ ...context, stage }}>
+    <PolicyRecognitionLayout context={{ ...context, stage, recovered: stage === 'completed' }}>
       <form onSubmit={submit}>
         <input aria-label="Номер" />
         <button type="submit">Сохранить</button>
@@ -31,7 +31,10 @@ it('locks editing and submitting until completion, then keeps changes when toggl
   expect(input).toBeDisabled();
   fireEvent.submit(input.closest('form')!);
   expect(submit).not.toHaveBeenCalled();
+  rerender(form('recovering'));
+  expect(input).toBeDisabled();
   rerender(form('completed'));
+  expect(screen.getByText(/Ответ восстановлен из журнала Polza.ai/)).toBeVisible();
   expect(input).toBeEnabled();
   fireEvent.change(input, { target: { value: 'ABC' } });
   fireEvent.click(screen.getByText(/Открыть журнал/));

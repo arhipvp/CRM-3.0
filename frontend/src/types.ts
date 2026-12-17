@@ -203,14 +203,25 @@ export interface PolicyRecognitionResult {
 
 export interface PolicyRecognitionPayload {
   results: PolicyRecognitionResult[];
-  verification?: { status: 'verified' | 'unverified'; reason?: 'timeout' | 'unavailable' };
+  recovered?: boolean;
+  verification?: {
+    status: 'verified' | 'unverified';
+    reason?: 'timeout' | 'unavailable' | 'recovered';
+  };
 }
 
 export interface PolicyRecognitionJob {
   id: string;
   kind: 'policy_recognition';
   status: 'queued' | 'running' | 'succeeded' | 'failed';
-  stage: 'queued' | 'preparing' | 'extracting' | 'verifying' | 'completed' | 'failed';
+  stage:
+    | 'queued'
+    | 'preparing'
+    | 'extracting'
+    | 'verifying'
+    | 'recovering'
+    | 'completed'
+    | 'failed';
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
@@ -225,6 +236,7 @@ export interface PolicyRecognitionContext {
   stage: PolicyRecognitionJob['stage'] | 'uploading';
   since: number;
   error?: string;
+  recovered?: boolean;
   requiresReview: boolean;
   onSaved: () => void;
 }

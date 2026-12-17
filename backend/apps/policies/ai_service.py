@@ -12,7 +12,7 @@ import tempfile
 import time
 from copy import deepcopy
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from pathlib import Path
@@ -29,6 +29,7 @@ from docx import Document
 from PIL import Image, ImageOps, UnidentifiedImageError
 from PyPDF2 import PdfReader
 
+from .polza_history import recover_answer, request_fingerprint
 from .recognition_stream import IDLE_SECONDS, stream_answer
 
 logger = logging.getLogger(__name__)
@@ -600,6 +601,14 @@ class PolicyRecognitionError(AIRecognitionError):
         self.transcript = transcript
 
 
+@dataclass
+class PolicyRecovery:
+    """Shared only by the two passes of one newly queued job."""
+
+    generation_id: str | None = None
+    recovered_stage: str | None = None
+
+
 @dataclass(frozen=True)
 class PolicyRecognitionRun:
     """Ограничения и события одного фонового распознавания."""
@@ -609,6 +618,7 @@ class PolicyRecognitionRun:
     on_draft: Callable[[dict], None]
     on_event: Callable[[str, dict], None] | None = None
     on_candidate: Callable[[str], None] | None = None
+    recovery: PolicyRecovery | None = None
 
     def emit(self, kind: str, **data) -> None:
         if self.on_event:
@@ -1594,14 +1604,57 @@ def _chat_request(
             for index, size in enumerate(_vision_input_dimensions([message]), 1):
                 content += f"\n[Изображение {index}, {size}]"
             journal_messages.append({"role": message["role"], "content": content})
+        stage = "extracting" if run.on_candidate is not None else "verifying"
+        history = run.recovery if base_url.rstrip("/") == AI_DEFAULT_BASE_URL else None
+        metadata = {}
+        if history is not None:
+            # Never look up the verification response by the first pass ID.
+            history.generation_id = None
+            fingerprint = request_fingerprint(messages)
+            sent_at = datetime.now(timezone.utc)
+            metadata = {
+                "stage": stage,
+                "fingerprint": fingerprint,
+                "sent_at": sent_at.isoformat(),
+            }
         run.emit(
             "request",
+            **metadata,
             model=model,
             messages=journal_messages,
             temperature=0,
             stream=True,
         )
-        return stream_answer(client, request_kwargs, run)
+        try:
+            return stream_answer(client, request_kwargs, run)
+        except Exception as exc:
+            error = classify_ai_error(exc)
+            if history is None or not (
+                error.code in {"ai_timeout", "ai_provider_unavailable"}
+                or error.status_code == 504
+                or isinstance(exc, (TimeoutError, ConnectionError))
+            ):
+                raise
+            run.remaining()
+            if run.on_stage:
+                run.on_stage("recovering")
+            run.emit(
+                "processing",
+                message="Ищем ответ в истории Polza.ai без повторного запроса к модели.",
+                stage=stage,
+            )
+            recovered = recover_answer(
+                api_key=api_key,
+                model=model,
+                fingerprint=fingerprint,
+                sent_at=sent_at,
+                generation_id=history.generation_id,
+                run=run,
+            )
+            if recovered is None:
+                raise
+            history.recovered_stage = stage
+            return recovered
     log_ai_diagnostic(
         "policy.request",
         model=model,
@@ -1791,6 +1844,49 @@ def _validated_policy_draft(data: dict, source_text: str) -> dict | None:
     return _reconcile_policy_vin(deepcopy(data), source_text)
 
 
+def _restore_policy(
+    answer: str,
+    source_text: str,
+    run: PolicyRecognitionRun,
+    *,
+    original: dict | None = None,
+) -> dict:
+    """Accept only a complete response. Never concatenate it with partial deltas."""
+    try:
+        content = answer.strip().lstrip("\ufeff")
+        fenced = CODE_FENCE_RE.fullmatch(content)
+        raw = json.loads(fenced.group(1) if fenced else content)
+        if not isinstance(raw, dict):
+            raise ValueError
+        data = _normalize_policy_payload(raw)
+        if original is not None:
+            data = _preserve_source_supported_values(original, data, source_text)
+        if _collect_formal_issues(data):
+            raise ValueError
+        checked = _validated_policy_draft(data, source_text)
+        if checked is None:
+            raise ValueError
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        ValidationError,
+        ArithmeticError,
+        RecursionError,
+    ) as exc:
+        raise PolicyRecognitionError(
+            "Ответ из журнала Polza.ai не прошёл проверку данных полиса.",
+            code="ai_invalid_response",
+        ) from exc
+    run.emit("recovered", text=answer, stage=run.recovery.recovered_stage)
+    run.emit(
+        "processing",
+        message="Ответ восстановлен из журнала Polza.ai. Данные полиса проверены.",
+    )
+    return checked
+
+
 def recognize_policy_interactive(
     text: str,
     *,
@@ -1871,6 +1967,15 @@ def recognize_policy_interactive(
             run=replace(run, on_candidate=snapshot) if run else None,
         )
         messages.append({"role": "assistant", "content": answer})
+        if run and run.recovery and run.recovery.recovered_stage == "extracting":
+            data = _restore_policy(answer, text, run)
+            # A recovered extraction must never trigger another paid call.
+            run.on_draft(data)
+            run.emit(
+                "processing",
+                message="Самопроверка пропущена. Сверьте черновик с оригиналом вручную.",
+            )
+            return data, _log_conversation("text", messages), messages
         if run:
             run.emit("processing", message="Разбор JSON и нормализация данных полиса.")
         try:
@@ -1940,6 +2045,14 @@ def recognize_policy_interactive(
             )
         messages.extend(verify_messages)
         messages.append({"role": "assistant", "content": verify_answer})
+        if run and run.recovery and run.recovery.recovered_stage == "verifying":
+            data = _restore_policy(
+                verify_answer,
+                text,
+                run,
+                original=draft_data if not verification_images else None,
+            )
+            return data, _log_conversation("text", messages), messages
 
         try:
             data = _parse_policy_answer(verify_answer, validate_payload=False)

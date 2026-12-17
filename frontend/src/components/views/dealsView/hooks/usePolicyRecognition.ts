@@ -33,7 +33,8 @@ export interface RecognitionProgress {
   stage: Recognition['stage'];
   since: number;
   requiresReview?: boolean;
-  reviewReason?: 'timeout' | 'unavailable';
+  recovered?: boolean;
+  reviewReason?: NonNullable<PolicyRecognitionPayload['verification']>['reason'];
   openDraft?: () => void;
 }
 
@@ -87,6 +88,7 @@ export function usePolicyRecognition(
         session,
         open,
         jobId,
+        recovered: result?.recovered,
         requiresReview: result?.verification?.status === 'unverified',
         onSaved: () => (jobId ? markSaved(jobId) : setRecognition(undefined)),
       });
@@ -252,6 +254,7 @@ export function usePolicyRecognition(
     ? {
         stage: recognition.stage,
         since: recognition.since,
+        recovered: recognition.result?.recovered,
         requiresReview: recognition.result?.verification?.status === 'unverified',
         reviewReason: recognition.result?.verification?.reason,
         openDraft: () => publish(recognition, true),

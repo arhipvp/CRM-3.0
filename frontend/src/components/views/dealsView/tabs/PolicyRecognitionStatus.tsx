@@ -8,6 +8,7 @@ const stages = {
   preparing: 'Подготовка документов',
   extracting: 'Распознавание полиса',
   verifying: 'Самопроверка данных',
+  recovering: 'Восстановление ответа',
   completed: 'Черновик полиса готов',
   failed: 'Не удалось распознать полис',
 };
@@ -43,7 +44,10 @@ export function PolicyRecognitionStatus({ progress }: { progress?: RecognitionPr
       <span role="status">
         {requiresReview ? 'Черновик требует ручной проверки' : stages[stage]}
       </span>
-      {requiresReview && reviewReason && (
+      {progress.recovered && ready && (
+        <span className="font-normal">Ответ восстановлен из журнала Polza.ai.</span>
+      )}
+      {!progress.recovered && requiresReview && reviewReason && (
         <span className="font-normal">
           {reviewReason === 'timeout'
             ? 'Истекло время ожидания ответа ИИ.'

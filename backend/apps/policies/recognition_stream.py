@@ -87,11 +87,23 @@ def stream_answer(client, request, run):
             if chunk is None:
                 break
             frames += 1
-            if frames == 1:
+            generation_id = getattr(chunk, "id", None)
+            new_id = (
+                run.recovery is not None
+                and not run.recovery.generation_id
+                and bool(generation_id)
+            )
+            if new_id:
+                run.recovery.generation_id = generation_id
+            if frames == 1 or new_id:
                 run.emit(
                     "processing",
-                    message="Получен первый пакет потока Polza.ai.",
-                    generation_id=getattr(chunk, "id", None),
+                    message=(
+                        "Получен первый пакет потока Polza.ai."
+                        if frames == 1
+                        else "Получен идентификатор генерации."
+                    ),
+                    generation_id=generation_id,
                 )
             if stats := getattr(chunk, "usage", None):
                 usage = {

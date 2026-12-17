@@ -3,6 +3,7 @@ from datetime import timedelta
 from unittest.mock import patch
 from uuid import uuid4
 
+import httpx
 from apps.clients.models import Client
 from apps.common.tests.auth_utils import AuthenticatedAPITestCase
 from apps.deals.models import Deal
@@ -72,7 +73,17 @@ class RecognitionJobTests(AuthenticatedAPITestCase):
         verified = {**self.draft, "verification": {"status": "verified"}}
         observed = []
 
-        def recognize(deal, file_ids, *, deadline, on_stage, on_draft, on_event):
+        def recognize(
+            deal,
+            file_ids,
+            *,
+            deadline,
+            on_stage,
+            on_draft,
+            on_event,
+            recover_from_history,
+        ):
+            self.assertTrue(recover_from_history)
             on_stage("extracting")
             on_event("response_delta", {"text": "Полис"})
             observed.append(self.detail(job).data)
@@ -211,7 +222,8 @@ class RecognitionJobTests(AuthenticatedAPITestCase):
         self.assertEqual(self.detail(other).data["result"], other.result)
 
     @override_settings(AI_API_KEY=uuid4().hex, POLICY_RECOGNITION_MODEL="test-model")
-    def test_stream_disconnect_restores_draft_and_replayable_journal(self):
+    @patch("apps.policies.ai_service.recover_answer", return_value=None)
+    def test_stream_disconnect_restores_draft_and_replayable_journal(self, _history):
         job = self.claim()
         Deal.objects.filter(pk=self.deal.pk).update(drive_folder_id="folder")
         service = "apps.policies.services.recognition"
@@ -246,6 +258,86 @@ class RecognitionJobTests(AuthenticatedAPITestCase):
             answer(),
         )
         self.assertEqual(events[-1]["data"], job.result)
+
+    @override_settings(
+        AI_API_KEY=uuid4().hex,
+        AI_BASE_URL="https://polza.ai/api/v1",
+        POLICY_RECOGNITION_MODEL="test-model",
+    )
+    def test_new_job_recovers_from_log_without_another_completion(self):
+        job = self.claim()
+        Deal.objects.filter(pk=self.deal.pk).update(drive_folder_id="folder")
+        service = "apps.policies.services.recognition"
+        paths = []
+
+        def broken():
+            yield chunk('{"policy":', id="gen_test")
+            raise ConnectionError()
+
+        def respond(request):
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(self.detail(job).data["stage"], "recovering")
+            paths.append(request.url.path)
+            if request.url.path.endswith("/log"):
+                choice = {
+                    "finishReason": "stop",
+                    "message": {
+                        "role": "assistant",
+                        "content": answer(),
+                        "reasoning": "PRIVATE",
+                    },
+                }
+                return httpx.Response(
+                    200,
+                    json={
+                        "generationId": "gen_test",
+                        "isTruncated": False,
+                        "request": {
+                            "model": "test-model",
+                            "messages": create.call_args.kwargs["messages"],
+                        },
+                        "response": {"choices": [choice]},
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "id": "gen_test",
+                    "status": "completed",
+                    "hasLog": True,
+                    "finishReason": "stop",
+                },
+            )
+
+        client = httpx.Client(transport=httpx.MockTransport(respond))
+        with (
+            patch(
+                f"{service}.build_drive_file_tree_map",
+                return_value={"a": {"name": "a.docx"}},
+            ),
+            patch(f"{service}.download_drive_file", return_value=b"data"),
+            patch(f"{service}.extract_text_from_bytes", return_value="Полис DEMO-1"),
+            patch("apps.policies.ai_service.openai.OpenAI") as sdk,
+            patch("apps.policies.polza_history.httpx.Client", return_value=client),
+        ):
+            create = sdk.return_value.chat.completions.create
+            create.return_value = broken()
+            jobs.execute_recognition(job.pk)
+        create.assert_called_once()
+        path = "/api/v1/history/generations/gen_test"
+        self.assertEqual(paths, [path, path + "/log"])
+        result = self.detail(job).data["result"]
+        self.assertTrue(result["recovered"])
+        self.assertEqual(
+            result["verification"], {"status": "unverified", "reason": "recovered"}
+        )
+        response = self.api_client.get(f"/api/v1/external-jobs/{job.pk}/events/")
+        self.assertNotContains(response, "PRIVATE")
+        events = response.json()["events"]
+        self.assertEqual(
+            [e["data"]["text"] for e in events if e["kind"] == "recovered"], [answer()]
+        )
+        self.assertEqual(events[-1]["data"], result)
 
     def test_two_pass_request_can_take_longer_than_five_minutes(self):
         job = self.claim()
