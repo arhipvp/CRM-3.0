@@ -381,7 +381,7 @@ docker run --rm --entrypoint python \
   "crm30-backend:${IMAGE_TAG}" /app/check_mcp_runtime.py
 "${crm_compose[@]}" run --rm --no-deps --entrypoint nginx nginx -t
 "${crm_compose[@]}" up --pull=never --no-build -d --force-recreate \
-  qdrant backend mcp telegram_bot external_job_worker ai_answer_worker ai_index_worker frontend nginx
+  qdrant backend mcp telegram_bot external_job_worker policy_recognition_worker ai_answer_worker ai_index_worker frontend nginx
 "${crm_compose[@]}" exec backend python manage.py check
 "${crm_compose[@]}" exec backend python manage.py migrate --check
 "${crm_compose[@]}" exec mcp curl -fsS http://localhost:8001/health/

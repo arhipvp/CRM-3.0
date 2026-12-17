@@ -11,6 +11,7 @@ import { useConfirm } from '../../../../hooks/useConfirm';
 import { PolicySortKey, policyHasUnpaidPayments, policyHasUnpaidRecords } from '../helpers';
 import { FileUploadManager } from '../../../FileUploadManager';
 import { usePolicyDocuments } from '../../policies/usePolicyDocuments';
+import type { RecognitionProgress } from '../hooks/usePolicyRecognition';
 
 const POLICY_SORT_LABELS: Record<PolicySortKey, string> = {
   number: 'Номер',
@@ -55,6 +56,7 @@ export interface PoliciesTabProps {
   onDealPreview?: (dealId: string) => void;
   onDealSelect?: (dealId: string) => void;
   policyRecognitionMessage?: string | null;
+  recognitionProgress?: RecognitionProgress;
   isRecognizingPolicyFiles?: boolean;
   isLoading?: boolean;
 }
@@ -82,7 +84,6 @@ export function usePoliciesTabController({
   onMarkPaymentPaid,
   onDealPreview,
   onDealSelect,
-  policyRecognitionMessage,
   isRecognizingPolicyFiles = false,
   isLoading = false,
 }: PoliciesTabProps) {
@@ -170,9 +171,6 @@ export function usePoliciesTabController({
               Загрузите PDF, DOC, DOCX, JPG/JPEG или PNG — распознаем ИИ и откроем черновик полиса.
             </p>
           </div>
-          {isRecognizingPolicyFiles && (
-            <span className="text-xs font-semibold text-sky-700">Распознаем...</span>
-          )}
         </div>
         <FileUploadManager
           onUpload={async (file) => {
@@ -181,11 +179,6 @@ export function usePoliciesTabController({
           onUploadFiles={onUploadAndRecognizePolicyFiles}
           disabled={isUploadDisabled}
         />
-        {policyRecognitionMessage && (
-          <p className="mt-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
-            {policyRecognitionMessage}
-          </p>
-        )}
       </div>
     );
   };

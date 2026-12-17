@@ -211,6 +211,7 @@ export function DealDetailsPanelView(viewModel: DealDetailsPanelViewModel) {
     quotes,
     quotesCount,
     recognitionMessage,
+    recognitionProgress,
     recognitionResults,
     relatedPayments,
     relatedPolicies,
@@ -426,6 +427,7 @@ export function DealDetailsPanelView(viewModel: DealDetailsPanelViewModel) {
                     onDealSelect: onSelectDeal,
                     onUploadAndRecognizePolicyFiles: handleUploadAndRecognizePolicyFiles,
                     policyRecognitionMessage: recognitionMessage,
+                    recognitionProgress,
                     isRecognizingPolicyFiles: isRecognizing,
                     isLoading: isPoliciesRefreshing,
                   }}
@@ -448,6 +450,7 @@ export function DealDetailsPanelView(viewModel: DealDetailsPanelViewModel) {
                     isRecognizing,
                     recognitionResults,
                     recognitionMessage,
+                    recognitionProgress,
                     isTrashing,
                     trashMessage,
                     handleTrashSelectedFiles,

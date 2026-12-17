@@ -37,6 +37,7 @@ import {
 } from './types';
 
 export interface AddPolicyFormProps {
+  requiresManualReview?: boolean;
   onSubmit: (values: PolicyFormValues) => Promise<void>;
   onCancel: () => void;
   salesChannels: SalesChannel[];
@@ -90,6 +91,7 @@ export const useAddPolicyFormController = ({
   initialInsuranceCompanyName,
   initialInsuranceTypeName,
   initialMortgageBankName,
+  requiresManualReview,
   defaultCounterparty,
   executorName,
   clients,
@@ -717,6 +719,8 @@ export const useAddPolicyFormController = ({
   };
 
   const finalSubmitIntent = useRef(false);
+  const [manuallyReviewed, setManuallyReviewed] = useState(false);
+  const reviewPending = Boolean(requiresManualReview && !manuallyReviewed);
 
   const handleFormKeyDown = (event: React.KeyboardEvent<HTMLFormElement>) => {
     if (event.key !== 'Enter' || currentStep !== totalSteps) {
@@ -840,7 +844,7 @@ export const useAddPolicyFormController = ({
       return;
     }
     finalSubmitIntent.current = false;
-    if (financeRuleError) return;
+    if (reviewPending || financeRuleError) return;
     if (!number.trim() || !insuranceCompanyId || !insuranceTypeId) {
       setError('Заполните номер полиса, страховую компанию и тип страхования.');
       return;
@@ -1013,6 +1017,9 @@ export const useAddPolicyFormController = ({
     updateRecordField,
     removeRecord,
     handleSubmit,
+    manuallyReviewed,
+    setManuallyReviewed,
+    reviewPending,
     onCancel,
     onRequestAddClient,
     isEditing,

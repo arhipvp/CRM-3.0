@@ -149,9 +149,18 @@ FROM policies_policy;
 
 - `POST /api/v1/knowledge/ask/` создаёт DB-backed задание и отвечает `202`; прежний синхронный контракт доступен через `?sync=1`.
 - `GET /api/v1/deals/{id}/drive-files/?async=1` ставит чтение списка Drive в очередь. Без `async=1` сохранён прежний синхронный ответ.
-- Результат опрашивается через `GET /api/v1/external-jobs/{job_id}/`. Обычный пользователь видит только свои задания, Admin — все.
+- Результат опрашивается через `GET /api/v1/external-jobs/{job_id}/`. Для обычных заданий доступ есть у автора и администратора. Задание распознавания полиса доступно только создавшему его пользователю с действующим правом изменения сделки.
 - Worker запускается командой `python manage.py run_external_job_worker` (или сервисом `external_job_worker` в compose). Для диагностического одиночного запуска используйте `--once`.
 - `EXTERNAL_JOB_MAX_ATTEMPTS`, `EXTERNAL_JOB_STALE_SECONDS` и `EXTERNAL_JOB_POLL_SECONDS` управляют повторными попытками, возвратом зависшего задания в очередь и интервалом опроса БД.
+
+#### Полисы
+
+После `python manage.py migrate` запустите отдельный сервис `policy_recognition_worker`. Вне Compose используйте команду из таблицы ниже, с теми же настройками БД, Drive и ИИ, что у backend. Для обработки не более одного задания добавьте `--once`. После обновления проверьте `docker compose -f docker-compose.prod.yml --env-file .env.production ps policy_recognition_worker`. Полная запись документов в журнал ИИ у этого сервиса в Compose отключена.
+
+- `POST /api/v1/policies/recognize/?async=1` принимает `deal_id` и массив `file_ids`, возвращает `202` и задание `policy_recognition`. Повтор с тем же набором файлов вернёт активное задание пользователя в сделке, с другим набором вернётся `409`. Без параметра сохраняется синхронный ответ для прежних клиентов и MCP.
+- `GET /api/v1/policies/recognize/latest/?deal_id=<uuid>` возвращает последнее доступное задание пользователя в сделке или пустой ответ `200`. Для опроса по ID используйте общий endpoint заданий. Этапы `stage` идут от `queued` через `preparing`, `extracting` и `verifying` до `completed` или `failed`. Пока обработка идёт, `result` скрыт.
+- В `result.results` сохраняются статусы отдельных файлов. Даже при завершённом задании проверьте наличие `parsed` с данными. Для успешного распознавания `result.verification.status` равен `verified` или `unverified`. Последний требует ручной сверки. Поле `reason` различает `timeout` и `unavailable`. Спустя 24 часа после завершения доступ закрывается, обработчик очищает данные задания при ближайшей уборке.
+- `POLICY_RECOGNITION_BUDGET_SECONDS` по умолчанию равен 600. Лимит выполнения отсчитывается с начала обработки, охватывает подготовку и оба обращения к модели. Ожидание в очереди ограничено отдельно таким же сроком. Платные этапы автоматически не повторяются, в том числе после перезапуска. У синхронных клиентов сохраняются прежние ограничения HTTP.
 
 ## Полезные команды
 | Команда | Назначение |
@@ -162,6 +171,7 @@ FROM policies_policy;
 | `python manage.py drf_create_token` | Создание токена DRF, если команда доступна |
 | `python manage.py check_external_services` | Smoke-проверка AI / Drive / Telegram / Open Notebook / mailcow |
 | `python manage.py run_external_job_worker` | Worker долгих OpenNotebook/Drive заданий |
+| `python manage.py run_policy_recognition_worker` | Фоновое распознавание полисов и очистка временных результатов |
 | `python ../scripts/restore_local_backup.py` | Полный reset локальной Postgres и restore из свежего backup через локальный staging в `tmp/` |
 | `python manage.py seed_demo_data --replace --count 30` | Пересоздать локальный demo-набор данных |
 

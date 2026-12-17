@@ -171,6 +171,32 @@ services:
     healthcheck:
       disable: true
 
+  policy_recognition_worker:
+    image: crm30-backend:local
+    container_name: crm3-policy-recognition-worker
+    restart: unless-stopped
+    init: true
+    entrypoint: ["python", "manage.py", "run_policy_recognition_worker"]
+    env_file:
+      - backend/.env
+    environment:
+      DEBUG: "True"
+      DJANGO_DB_ENGINE: django.db.backends.postgresql
+      DJANGO_DB_HOST: db
+      DJANGO_DB_PORT: "5432"
+      AI_DIAGNOSTICS_ENABLED: "false"
+      AI_DIAGNOSTICS_DIRECTORY: ""
+    depends_on:
+      backend:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app:ro
+      - ./runtime-secrets:/run/crm3-secrets:ro
+    networks:
+      - crm_network
+    healthcheck:
+      disable: true
+
   frontend:
     build:
       context: ./frontend

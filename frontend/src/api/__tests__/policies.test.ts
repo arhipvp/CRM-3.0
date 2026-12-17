@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   createPolicyDraft,
+  fetchLatestPolicyRecognition,
+  fetchPolicyRecognitionJob,
   movePolicy,
   recognizeDealPolicies,
   updatePolicyDraft,
@@ -336,6 +338,39 @@ describe('recognizeDealPolicies', () => {
     window.localStorage.clear();
   });
 
+  it('starts and restores a recognition job without exposing raw response fields', async () => {
+    const job = {
+      kind: 'policy_recognition',
+      id: 'job-1',
+      status: 'queued',
+      stage: 'queued',
+      result: null,
+    };
+    const result = {
+      results: [{ file_id: 'p', status: 'parsed', data: {}, transcript: 'hidden' }],
+      verification: { status: 'unverified', reason: 'timeout' },
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(job), { status: 202 }))
+      .mockResolvedValueOnce(new Response(''))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ...job, result, status: 'succeeded', stage: 'completed' })),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    const { signal } = new AbortController();
+    expect(await recognizeDealPolicies(DEAL_ID, ['p'])).toEqual(job);
+    expect(await fetchLatestPolicyRecognition(DEAL_ID, signal)).toBeNull();
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      `/api/v1/policies/recognize/latest/?deal_id=${DEAL_ID}`,
+    );
+    const done = await fetchPolicyRecognitionJob(job.id, signal);
+    expect(fetchMock.mock.calls[2][0]).toBe('/api/v1/external-jobs/job-1/');
+    expect(done.result?.verification).toEqual(result.verification);
+    expect(done.result?.results[0]).toMatchObject({ fileId: 'p', status: 'parsed' });
+    expect(done.result?.results[0]).not.toHaveProperty('transcript');
+  });
+
   it('maps successful results without transcript and ignores legacy raw transcript fields', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(
@@ -358,12 +393,13 @@ describe('recognizeDealPolicies', () => {
     const result = await recognizeDealPolicies(DEAL_ID, ['file-1']);
 
     expect(fetchMock).toHaveBeenCalledWith(
-      '/api/v1/policies/recognize/',
+      '/api/v1/policies/recognize/?async=1',
       expect.objectContaining({
         method: 'POST',
         body: JSON.stringify({ deal_id: DEAL_ID, file_ids: ['file-1'] }),
       }),
     );
+    if (!('results' in result)) throw new Error('Expected legacy response');
     expect(result.results).toEqual([
       {
         fileId: 'file-1',

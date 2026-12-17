@@ -10,6 +10,7 @@ import type {
   Payment,
   PaymentModalState,
   Policy,
+  PolicyRecognitionContext,
   Quote,
   SalesChannel,
   User,
@@ -48,6 +49,7 @@ const FinancialRecordModal = lazy(async () => {
 const ModalLoadingFallback = () => <div className="py-8 text-sm text-slate-500">Загрузка...</div>;
 
 interface PolicyPrefill {
+  recognition?: PolicyRecognitionContext;
   values: PolicyFormValues;
   insuranceCompanyName?: string;
   insuranceTypeName?: string;
@@ -305,6 +307,8 @@ export const AppModals: React.FC<AppModalsProps> = ({
               </div>
             ) : (
               <AddPolicyForm
+                key={policyPrefill?.recognition?.jobId}
+                requiresManualReview={policyPrefill?.recognition?.requiresReview}
                 salesChannels={salesChannels}
                 initialValues={policyPrefill?.values}
                 isEditing={false}

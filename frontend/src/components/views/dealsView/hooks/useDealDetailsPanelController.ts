@@ -7,6 +7,7 @@ import {
   Client,
   ClientDuplicateHint,
   Deal,
+  PolicyDraftReadyHandler,
   DealTimelineEvent,
   FinancialRecord,
   Payment,
@@ -88,13 +89,7 @@ export interface DealDetailsPanelProps {
   onMovePolicy?: (policyId: string, targetDealId: string) => Promise<void>;
   onUpdatePolicyRenewed?: (policyId: string, isRenewed: boolean) => Promise<void>;
   onRefreshPolicies?: (options?: { force?: boolean }) => Promise<void>;
-  onPolicyDraftReady?: (
-    dealId: string,
-    parsed: Record<string, unknown>,
-    fileName?: string | null,
-    fileId?: string | null,
-    parsedFileIds?: string[],
-  ) => void;
+  onPolicyDraftReady?: PolicyDraftReadyHandler;
   onAddPayment: (values: AddPaymentFormValues) => Promise<void>;
   onUpdatePayment: (paymentId: string, values: AddPaymentFormValues) => Promise<void>;
   onDeletePayment: (paymentId: string) => Promise<void>;
@@ -321,6 +316,7 @@ export function useDealDetailsPanelController({
     isRecognizing,
     recognitionResults,
     recognitionMessage,
+    recognitionProgress,
     isTrashing,
     trashMessage,
     isDownloading,
@@ -349,6 +345,7 @@ export function useDealDetailsPanelController({
     handleMoveDriveFiles,
     resetDriveState,
   } = useDealDriveFiles({
+    userId: currentUser?.id,
     selectedDeal,
     onDriveFolderCreated,
     onConfirmAction: async (message) => confirm(confirmTexts.deleteDriveFiles(message)),
@@ -929,6 +926,7 @@ export function useDealDetailsPanelController({
     quotes,
     quotesCount,
     recognitionMessage,
+    recognitionProgress,
     recognitionResults,
     relatedPayments,
     relatedPolicies,

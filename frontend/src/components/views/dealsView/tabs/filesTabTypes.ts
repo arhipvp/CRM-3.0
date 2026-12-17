@@ -1,4 +1,5 @@
 import type { Deal, DriveFile, PolicyRecognitionResult } from '../../../../types';
+import type { RecognitionProgress } from '../hooks/usePolicyRecognition';
 
 export interface FilesTabProps {
   selectedDeal: Deal | null;
@@ -12,6 +13,7 @@ export interface FilesTabProps {
   isRecognizing: boolean;
   recognitionResults: PolicyRecognitionResult[];
   recognitionMessage: string | null;
+  recognitionProgress?: RecognitionProgress;
   isTrashing: boolean;
   trashMessage: string | null;
   handleTrashSelectedFiles: () => Promise<void>;

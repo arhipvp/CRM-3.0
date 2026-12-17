@@ -423,6 +423,24 @@ describe('PoliciesTab', () => {
     expect(screen.getByText('Для сделки пока нет полисов.')).toBeInTheDocument();
   });
 
+  it('shows a restored draft even when the upload panel is collapsed', () => {
+    const openDraft = vi.fn();
+    setup({
+      onUploadAndRecognizePolicyFiles: vi.fn(),
+      recognitionProgress: {
+        stage: 'completed',
+        since: Date.now(),
+        requiresReview: true,
+        reviewReason: 'timeout',
+        openDraft,
+      },
+    });
+    expect(screen.getByText('Черновик требует ручной проверки')).toBeVisible();
+    expect(screen.getByText('Истекло время самопроверки.')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Открыть черновик' }));
+    expect(openDraft).toHaveBeenCalledOnce();
+  });
+
   it('uploads policy files from the policies tab for automatic recognition', async () => {
     const onUploadAndRecognizePolicyFiles = vi.fn().mockResolvedValue(undefined);
     const { container } = setup({ onUploadAndRecognizePolicyFiles });

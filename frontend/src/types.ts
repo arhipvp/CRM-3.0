@@ -201,6 +201,38 @@ export interface PolicyRecognitionResult {
   data?: Record<string, unknown>;
 }
 
+export interface PolicyRecognitionPayload {
+  results: PolicyRecognitionResult[];
+  verification?: { status: 'verified' | 'unverified'; reason?: 'timeout' | 'unavailable' };
+}
+
+export interface PolicyRecognitionJob {
+  id: string;
+  kind: 'policy_recognition';
+  status: 'queued' | 'running' | 'succeeded' | 'failed';
+  stage: 'queued' | 'preparing' | 'extracting' | 'verifying' | 'completed' | 'failed';
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  error: string | null;
+  result: PolicyRecognitionPayload | null;
+}
+
+export interface PolicyRecognitionContext {
+  jobId: string;
+  requiresReview: boolean;
+  onSaved: () => void;
+}
+
+export type PolicyDraftReadyHandler = (
+  dealId: string,
+  parsed: Record<string, unknown>,
+  fileName?: string | null,
+  fileId?: string | null,
+  parsedFileIds?: string[],
+  recognition?: PolicyRecognitionContext,
+) => void;
+
 export interface AiRecognitionError {
   code: string;
   message: string;

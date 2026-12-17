@@ -15,7 +15,15 @@ import {
 import type { PolicyDraftSaveResult } from '../../api';
 import type { ModalType } from '../../components/app/types';
 import type { PolicyFormValues } from '../../components/forms/addPolicy/types';
-import type { Client, Deal, Payment, Policy, SalesChannel, Statement } from '../../types';
+import type {
+  Client,
+  Deal,
+  Payment,
+  Policy,
+  PolicyRecognitionContext,
+  SalesChannel,
+  Statement,
+} from '../../types';
 import { formatErrorMessage } from '../../utils/formatErrorMessage';
 import { buildPolicyRecognitionDraft } from './policyActionHelpers';
 import type { useAppData } from '../useAppData';
@@ -69,6 +77,7 @@ export const usePolicyActions = ({
 }: UsePolicyActionsParams) => {
   const [policyDealId, setPolicyDealId] = useState<string | null>(null);
   const [policyPrefill, setPolicyPrefill] = useState<{
+    recognition?: PolicyRecognitionContext;
     values: PolicyFormValues;
     insuranceCompanyName?: string;
     insuranceTypeName?: string;
@@ -174,6 +183,7 @@ export const usePolicyActions = ({
       _fileName?: string | null,
       fileId?: string | null,
       parsedFileIds?: string[],
+      recognition?: PolicyRecognitionContext,
     ) => {
       if (!parsed) {
         return;
@@ -193,6 +203,7 @@ export const usePolicyActions = ({
       retryPolicyClientLoad();
       setPolicySourceFileIds(draft.sourceFileIds);
       setPolicyPrefill({
+        recognition,
         values: draft.values,
         insuranceCompanyName: draft.insuranceCompanyName,
         insuranceTypeName: draft.insuranceTypeName,
@@ -265,6 +276,7 @@ export const usePolicyActions = ({
           sourceFileId,
           sourceFileIds: sourceFileIds.length ? sourceFileIds : undefined,
         });
+        policyPrefill?.recognition?.onSaved();
         mergePolicyDraftResult(result);
 
         let refreshFailed = false;
@@ -312,6 +324,7 @@ export const usePolicyActions = ({
       invalidateDealsCache,
       loadDealPolicies,
       mergePolicyDraftResult,
+      policyPrefill,
       policySourceFileIds,
       refreshCurrentDeals,
       selectDealById,

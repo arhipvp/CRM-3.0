@@ -11,6 +11,7 @@ import type {
   Client,
   ClientDuplicateHint,
   Deal,
+  PolicyDraftReadyHandler,
   DealTimelineEvent,
   FinancialRecord,
   Payment,
@@ -122,12 +123,7 @@ export interface AppRouteDealsActions {
     finalDeal: DealFormValues,
     previewSnapshotId?: string | undefined,
   ) => Promise<void>;
-  onPolicyDraftReady?: (
-    dealId: string,
-    parsed: Record<string, unknown>,
-    fileName?: string | null,
-    fileId?: string | null,
-  ) => void;
+  onPolicyDraftReady?: PolicyDraftReadyHandler;
 }
 
 export interface AppRouteFinanceActions {

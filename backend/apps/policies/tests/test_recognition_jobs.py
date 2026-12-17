@@ -1,0 +1,234 @@
+import subprocess
+from datetime import timedelta
+from unittest.mock import patch
+
+from apps.clients.models import Client
+from apps.common.tests.auth_utils import AuthenticatedAPITestCase
+from apps.deals.models import Deal
+from apps.documents.external_jobs import process_next_external_job
+from apps.documents.management.commands.run_policy_recognition_worker import run_one
+from apps.documents.models import ExternalJob
+from apps.policies.services import recognition_jobs as jobs
+from apps.policies.tests.test_recognition_fallback import answer
+from django.contrib.auth.models import User
+from django.test import override_settings
+from django.utils import timezone
+
+
+@override_settings(POLICY_RECOGNITION_BUDGET_SECONDS=600)
+class RecognitionJobTests(AuthenticatedAPITestCase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch("apps.clients.signals.ensure_client_folder"))
+        self.enterContext(patch("apps.deals.signals.ensure_deal_folder"))
+        self.user = User.objects.create_user(username="seller")
+        self.authenticate(self.user)
+        self.deal = Deal.objects.create(
+            title="Полис",
+            client=Client.objects.create(name="Тест"),
+            seller=self.user,
+            status="open",
+            stage_name="initial",
+        )
+        self.latest = f"/api/v1/policies/recognize/latest/?deal_id={self.deal.pk}"
+        self.draft = {
+            "results": [{"fileId": "a", "status": "parsed", "data": {"policy": {}}}],
+            "verification": {"status": "unverified", "reason": "timeout"},
+        }
+
+    def start(self, files=("a", "b")):
+        return self.api_client.post(
+            "/api/v1/policies/recognize/?async=1",
+            {"deal_id": str(self.deal.id), "file_ids": list(files)},
+            format="json",
+        )
+
+    def detail(self, job):
+        return self.api_client.get(f"/api/v1/external-jobs/{job.pk}/")
+
+    def claim(self):
+        self.assertEqual(self.start().status_code, 202)
+        return jobs.claim_recognition()
+
+    def test_only_one_submission_per_deal_for_user(self):
+        self.assertIsNone(self.api_client.get(self.latest).data)
+        first = self.start(["a", "b", "a"])
+        self.assertEqual(first.status_code, 202)
+        self.assertEqual(first.data["stage"], "queued")
+        self.assertNotIn("payload", first.data)
+        self.assertEqual(self.start(["b", "a"]).data["id"], first.data["id"])
+        self.assertEqual(self.start(["c"]).status_code, 409)
+        self.assertEqual(ExternalJob.objects.get().payload["file_ids"], ["a", "b"])
+        self.assertFalse(process_next_external_job())
+        job = jobs.claim_recognition()
+        self.assertIsNone(jobs.claim_recognition())
+        self.assertEqual(self.detail(job).data["stage"], "preparing")
+        self.assertEqual(self.start().data["id"], first.data["id"])
+        self.assertEqual(self.api_client.get(self.latest).data["id"], first.data["id"])
+
+    def test_progress_draft_hidden_and_success_restored(self):
+        job = self.claim()
+        verified = {**self.draft, "verification": {"status": "verified"}}
+        observed = []
+
+        def recognize(deal, file_ids, *, deadline, on_stage, on_draft):
+            on_stage("extracting")
+            observed.append(self.detail(job).data)
+            on_draft(self.draft)
+            on_stage("verifying")
+            observed.append(self.api_client.get(self.latest).data)
+            return verified
+
+        with patch.object(jobs, "recognize_policy_files", side_effect=recognize):
+            jobs.execute_recognition(job.pk)
+        self.assertEqual([o["stage"] for o in observed], ["extracting", "verifying"])
+        self.assertTrue(all(o["result"] is None for o in observed))
+        done = self.detail(job)
+        self.assertEqual(done.data["stage"], "completed")
+        self.assertEqual(done.data["result"], verified)
+        self.assertIn("no-store", done.headers["Cache-Control"])
+        self.assertEqual(self.api_client.get(self.latest).data["result"], verified)
+
+    def test_permissions_for_submit_execute_and_read(self):
+        job = self.claim()
+        other = User.objects.create_superuser(username="other")
+        self.authenticate(other)
+        self.assertEqual(self.detail(job).status_code, 404)
+        self.assertEqual(self.start().status_code, 403)
+        self.assertEqual(self.api_client.get(self.latest).status_code, 404)
+        self.authenticate(self.user)
+        Deal.objects.filter(pk=self.deal.pk).update(seller=other)
+        with patch.object(jobs, "recognize_policy_files") as ai:
+            jobs.execute_recognition(job.pk)
+        ai.assert_not_called()
+        job.refresh_from_db()
+        self.assertEqual(job.status, "failed")
+        self.assertEqual(self.detail(job).status_code, 404)
+        self.assertEqual(self.api_client.get(self.latest).status_code, 404)
+
+    def test_second_child_cannot_repeat_an_active_request(self):
+        job = self.claim()
+        with patch.object(jobs, "recognize_policy_files") as recognize:
+
+            def reenter(*args, on_stage, **kwargs):
+                on_stage("extracting")
+                jobs.execute_recognition(job.pk)
+                return {"results": []}
+
+            recognize.side_effect = reenter
+            jobs.execute_recognition(job.pk)
+        recognize.assert_called_once()
+        self.assertEqual(self.detail(job).data["status"], "succeeded")
+
+    def test_intermediate_result_removed_on_unexpected_failure(self):
+        job = self.claim()
+
+        def fail(*args, on_draft, **kwargs):
+            on_draft(self.draft)
+            raise RuntimeError("private content")
+
+        with patch.object(
+            jobs, "recognize_policy_files", side_effect=fail
+        ) as recognize:
+            jobs.execute_recognition(job.pk)
+            jobs.execute_recognition(job.pk)
+        recognize.assert_called_once()
+        job.refresh_from_db()
+        self.assertEqual(job.status, "failed")
+        self.assertIsNone(job.result)
+        self.assertNotIn("private content", self.detail(job).data["error"])
+        self.assertIsNone(jobs.claim_recognition())
+
+    def test_deadline_kills_stalled_process_and_publishes_only_saved_draft(self):
+        job = self.claim()
+        job.started_at -= timedelta(seconds=350)
+        ExternalJob.objects.filter(pk=job.pk).update(
+            result=self.draft, started_at=job.started_at
+        )
+        with patch(
+            "subprocess.run", side_effect=subprocess.TimeoutExpired("worker", 250)
+        ) as process:
+            run_one(job)
+        self.assertAlmostEqual(process.call_args.kwargs["timeout"], 250, delta=3)
+        self.assertEqual(self.detail(job).data["result"], self.draft)
+        self.assertEqual(self.detail(job).data["status"], "succeeded")
+        # A late callback cannot overwrite a terminal result.
+        jobs.interrupt_recognition(job.pk, timed_out=False)
+        self.assertEqual(self.detail(job).data["result"], self.draft)
+
+    def test_abandoned_worker_without_draft_is_not_retried(self):
+        job = self.claim()
+        ExternalJob.objects.filter(pk=job.pk).update(
+            started_at=timezone.now() - timedelta(hours=1)
+        )
+        self.assertFalse(process_next_external_job())
+        self.assertEqual(self.detail(job).data["status"], "failed")
+        self.assertEqual(self.detail(job).data["error"], jobs.TIMEOUT_ERROR)
+        self.assertIsNone(jobs.claim_recognition())
+
+    def test_queue_does_not_run_stale_requests(self):
+        self.start()
+        job = ExternalJob.objects.get()
+        ExternalJob.objects.filter(pk=job.pk).update(
+            created_at=timezone.now() - timedelta(seconds=601)
+        )
+        self.assertIsNone(jobs.claim_recognition())
+        jobs.maintain_recognitions()
+        self.assertIsNone(jobs.claim_recognition())
+        self.assertEqual(self.detail(job).data["status"], "failed")
+        self.assertEqual(self.detail(job).data["attempts"], 0)
+
+    def test_expired_result_hidden_and_erased(self):
+        job = self.claim()
+        yesterday = timezone.now() - timedelta(hours=24)
+        ExternalJob.objects.filter(pk=job.pk).update(
+            result=self.draft, finished_at=yesterday, status="succeeded"
+        )
+        other = ExternalJob.objects.create(
+            kind=ExternalJob.Kind.DEAL_DRIVE_LIST,
+            created_by=self.user,
+            finished_at=yesterday,
+            status="succeeded",
+            result={"files": []},
+        )
+        self.assertIsNone(self.api_client.get(self.latest).data)
+        self.assertEqual(self.detail(job).status_code, 404)
+        jobs.maintain_recognitions()
+        expired = ExternalJob.objects.with_deleted().get(pk=job.pk)
+        self.assertIsNone(expired.result)
+        self.assertEqual(expired.payload, {})
+        self.assertIsNotNone(expired.deleted_at)
+        self.assertEqual(self.detail(other).data["result"], other.result)
+
+    def test_two_pass_request_can_take_longer_than_five_minutes(self):
+        job = self.claim()
+        Deal.objects.filter(pk=self.deal.pk).update(drive_folder_id="folder")
+        service = "apps.policies.services.recognition"
+        stages = []
+
+        def fake_chat(*args, **kwargs):
+            stages.append(self.detail(job).data["stage"])
+            clock.monotonic.return_value += 180
+            return answer()
+
+        with (
+            patch.object(jobs, "time") as clock,
+            patch("apps.policies.ai_service.time", clock),
+            patch(
+                f"{service}.build_drive_file_tree_map",
+                return_value={"a": {"name": "a.docx"}},
+            ),
+            patch(f"{service}.download_drive_file", return_value=b"data"),
+            patch(f"{service}.extract_text_from_bytes", return_value="Полис"),
+            patch("apps.policies.ai_service._chat", side_effect=fake_chat),
+        ):
+            clock.monotonic.return_value = 10
+            jobs.execute_recognition(job.pk)
+        self.assertEqual(stages, ["extracting", "verifying"])
+        response = self.detail(job).data
+        self.assertEqual(response["status"], "succeeded")
+        self.assertEqual(response["result"]["verification"], {"status": "verified"})
+        self.assertEqual(
+            response["result"]["results"][0]["error"]["code"], "file_not_found"
+        )
+        self.assertEqual(response["result"]["results"][1]["fileId"], "a")

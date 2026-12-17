@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 
 def serialize_external_job(job: ExternalJob) -> dict:
-    return {
+    data = {
         "id": str(job.id),
         "kind": job.kind,
         "status": job.status,
@@ -23,6 +23,17 @@ def serialize_external_job(job: ExternalJob) -> dict:
         "started_at": job.started_at,
         "finished_at": job.finished_at,
     }
+    if job.kind == ExternalJob.Kind.POLICY_RECOGNITION:
+        # A saved first pass is private until verification finishes or times out.
+        if job.status != ExternalJob.Status.SUCCEEDED:
+            data["result"] = None
+        if job.status == ExternalJob.Status.RUNNING:
+            data["stage"] = job.payload.get("stage", "preparing")
+        elif job.status == ExternalJob.Status.SUCCEEDED:
+            data["stage"] = "completed"
+        else:
+            data["stage"] = job.status
+    return data
 
 
 def create_external_job(*, kind: str, payload: dict, user) -> ExternalJob:
@@ -30,16 +41,18 @@ def create_external_job(*, kind: str, payload: dict, user) -> ExternalJob:
 
 
 def _claim_next_job() -> ExternalJob | None:
+    # Recognition has its own worker, deadline and no automatic paid retries.
+    jobs = ExternalJob.objects.exclude(kind=ExternalJob.Kind.POLICY_RECOGNITION)
     stale_before = timezone.now() - timedelta(
         seconds=getattr(settings, "EXTERNAL_JOB_STALE_SECONDS", 900)
     )
     with transaction.atomic():
-        ExternalJob.objects.filter(
+        jobs.filter(
             status=ExternalJob.Status.RUNNING,
             started_at__lt=stale_before,
         ).update(status=ExternalJob.Status.QUEUED, started_at=None)
         job = (
-            ExternalJob.objects.select_for_update(skip_locked=True)
+            jobs.select_for_update(skip_locked=True)
             .filter(status=ExternalJob.Status.QUEUED)
             .order_by("created_at")
             .first()

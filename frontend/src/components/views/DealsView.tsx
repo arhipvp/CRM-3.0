@@ -5,6 +5,7 @@ import {
   ActivityLog,
   ChatMessage,
   Deal,
+  PolicyDraftReadyHandler,
   DealTimelineEvent,
   Client,
   ClientDuplicateHint,
@@ -73,12 +74,7 @@ interface DealsViewProps {
   onMovePolicy?: (policyId: string, targetDealId: string) => Promise<void>;
   onUpdatePolicyRenewed?: (policyId: string, isRenewed: boolean) => Promise<void>;
   onRefreshPolicies?: (options?: { force?: boolean }) => Promise<void>;
-  onPolicyDraftReady?: (
-    dealId: string,
-    parsed: Record<string, unknown>,
-    fileName?: string | null,
-    fileId?: string | null,
-  ) => void;
+  onPolicyDraftReady?: PolicyDraftReadyHandler;
   onAddPayment: (values: AddPaymentFormValues) => Promise<void>;
   onUpdatePayment: (paymentId: string, values: AddPaymentFormValues) => Promise<void>;
   onDeletePayment: (paymentId: string) => Promise<void>;

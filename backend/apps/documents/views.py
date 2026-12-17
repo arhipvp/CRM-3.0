@@ -111,6 +111,18 @@ class ExternalJobDetailView(APIView):
         if not is_admin:
             queryset = queryset.filter(created_by=request.user)
         job = queryset.filter(pk=job_id).first()
+        if job and job.kind == ExternalJob.Kind.POLICY_RECOGNITION:
+            from apps.policies.services.recognition_jobs import (
+                can_read_recognition,
+                refresh_overdue,
+            )
+
+            if can_read_recognition(job, request.user):
+                return Response(
+                    serialize_external_job(refresh_overdue(job)),
+                    headers={"Cache-Control": "private, no-store"},
+                )
+            job = None
         if job is None:
             return Response(
                 {"detail": "Задание не найдено."},

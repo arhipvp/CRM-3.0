@@ -1,5 +1,5 @@
 import logging
-from typing import List
+from typing import Any, Callable, List
 
 from apps.common.ai_diagnostics import log_ai_diagnostic
 from apps.common.drive import (
@@ -12,6 +12,7 @@ from apps.deals.models import Bank, InsuranceCompany, InsuranceType
 
 from ..ai_service import (
     PolicyRecognitionError,
+    PolicyRecognitionRun,
     extract_text_from_bytes,
     is_image_filename,
     is_pdf_filename,
@@ -29,7 +30,14 @@ class PolicyRecognitionFolderMissing(Exception):
     pass
 
 
-def recognize_policy_files(deal, file_ids: list[str]) -> dict:
+def recognize_policy_files(
+    deal,
+    file_ids: list[str],
+    *,
+    deadline: float | None = None,
+    on_stage: Callable[[str], None] | None = None,
+    on_draft: Callable[[dict], None] | None = None,
+) -> dict:
     folder_id = deal.drive_folder_id
     if not folder_id:
         try:
@@ -95,15 +103,20 @@ def recognize_policy_files(deal, file_ids: list[str]) -> dict:
         try:
             content = download_drive_file(file_id)
         except DriveError as exc:
+            message = (
+                "Не удалось загрузить файл из Google Drive."
+                if deadline is not None
+                else str(exc)
+            )
             results.append(
                 {
                     "fileId": file_id,
                     "fileName": file_info["name"],
                     "status": "error",
-                    "message": str(exc),
+                    "message": message,
                     "error": {
                         "code": "drive_error",
-                        "message": str(exc),
+                        "message": message,
                         "retryable": True,
                     },
                 }
@@ -161,25 +174,31 @@ def recognize_policy_files(deal, file_ids: list[str]) -> dict:
         )
 
     if downloaded_files:
-        _append_recognition_results(
+        return _recognition_payload(
             results,
             downloaded_files,
             company_names=company_names,
             type_names=type_names,
             bank_names=bank_names,
+            deadline=deadline,
+            on_stage=on_stage,
+            on_draft=on_draft,
         )
 
     return {"results": results}
 
 
-def _append_recognition_results(
+def _recognition_payload(
     results: list[dict],
     downloaded_files: list[dict[str, object]],
     *,
     company_names: list[dict],
     type_names: list[dict],
     bank_names: list[dict],
-) -> None:
+    deadline: float | None,
+    on_stage: Callable[[str], None] | None,
+    on_draft: Callable[[dict], None] | None,
+) -> dict:
     combined_text = "\n\n".join(
         f"Файл {file_data['name']}:\n{file_data['text']}"
         for file_data in downloaded_files
@@ -208,51 +227,100 @@ def _append_recognition_results(
             else "vision" if needs_vision else "text"
         ),
     )
-    used_vision = False
+    draft_payload: dict | None = None
+
+    def save_draft(draft: dict) -> None:
+        nonlocal draft_payload
+        draft_results = results.copy()
+        _append_parsed_files(
+            draft_results,
+            downloaded_files,
+            draft,
+            needs_vision,
+            has_text,
+            unverified=True,
+        )
+        draft_payload = {
+            "results": draft_results,
+            "verification": {"status": "unverified", "reason": "timeout"},
+        }
+        if on_draft:
+            on_draft(draft_payload)
+
+    options: dict[str, Any] = {
+        "extra_companies": company_names,
+        "extra_types": type_names,
+        "extra_banks": bank_names,
+    }
+    if deadline is not None:
+        options["run"] = PolicyRecognitionRun(deadline, on_stage, save_draft)
+
     try:
         if needs_vision:
             if not policy_vision_fallback_enabled():
                 raise PolicyRecognitionError(
                     "Vision-распознавание полисов отключено в настройках."
                 )
-            data, _ = recognize_policy_from_pdf_images(
-                downloaded_files,
-                extra_companies=company_names,
-                extra_types=type_names,
-                extra_banks=bank_names,
-            )
-            used_vision = True
+            data, _ = recognize_policy_from_pdf_images(downloaded_files, **options)
         else:
-            data, _ = recognize_policy_from_text(
-                str(combined_text),
-                extra_companies=company_names,
-                extra_types=type_names,
-                extra_banks=bank_names,
-            )
+            data, _ = recognize_policy_from_text(str(combined_text), **options)
     except PolicyRecognitionError as exc:
+        reason = _fallback_reason(exc)
+        if draft_payload is not None and reason:
+            return {
+                "results": draft_payload["results"],
+                "verification": {"status": "unverified", "reason": reason},
+            }
         _append_recognition_error_results(
             results,
             downloaded_files,
             message=str(exc),
             error=exc,
         )
-        return
+        return {"results": results}
 
+    _append_parsed_files(results, downloaded_files, data, needs_vision, has_text)
+    if deadline is not None:
+        return {"results": results, "verification": {"status": "verified"}}
+    return {"results": results}
+
+
+def _fallback_reason(error: PolicyRecognitionError) -> str | None:
+    if (
+        error.code == "ai_timeout"
+        or error.status_code in {408, 504}
+        or isinstance(error.cause, TimeoutError)
+    ):
+        return "timeout"
+    # 502 также является значением по умолчанию для локальных ошибок.
+    if error.code in {
+        "ai_provider_unavailable",
+        "ai_rate_limited",
+    } or error.status_code in {429, 500, 503}:
+        return "unavailable"
+    return None
+
+
+def _append_parsed_files(
+    results: list[dict],
+    downloaded_files: list[dict[str, object]],
+    data: dict,
+    used_vision: bool,
+    has_text: bool,
+    *,
+    unverified: bool = False,
+) -> None:
     primary_file_id = downloaded_files[0]["id"]
     for file_data in downloaded_files:
         is_primary = file_data["id"] == primary_file_id
-        if is_primary and used_vision and has_text:
-            message = (
-                "Распознано по тексту и изображениям "
-                f"(1 запрос на {len(downloaded_files)} файлов)."
-            )
+        if is_primary and unverified:
+            message = "Самопроверка не завершена. Сверьте данные с полисом."
+        elif is_primary and used_vision and has_text:
+            message = "Распознано по тексту и изображениям."
         elif is_primary and used_vision:
-            message = (
-                "Распознано через Vision ИИ "
-                f"(1 запрос на {len(downloaded_files)} файлов)."
-            )
+            message = "Распознано через Vision ИИ."
         elif is_primary:
-            message = f"Распознано (1 запрос на {len(downloaded_files)} файлов)."
+            message = "Полис распознан."
         else:
             message = (
                 "Файл использован в общем распознавании, результат см. "

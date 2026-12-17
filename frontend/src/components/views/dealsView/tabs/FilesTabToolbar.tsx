@@ -5,6 +5,8 @@ import { FileUploadManager } from '../../../FileUploadManager';
 import { Button } from '../../../common/Button';
 import { InlineAlert } from '../../../common/InlineAlert';
 import { HeaderActionButton, RecognitionResults } from './FilesTabParts';
+import { PolicyRecognitionStatus } from './PolicyRecognitionStatus';
+import type { RecognitionProgress } from '../hooks/usePolicyRecognition';
 
 interface FilesTabToolbarProps {
   selectedDeal: Deal;
@@ -26,6 +28,7 @@ interface FilesTabToolbarProps {
   onOpenMoveDialog: () => void;
   driveError: string | null;
   recognitionMessage: string | null;
+  recognitionProgress?: RecognitionProgress;
   trashMessage: string | null;
   downloadMessage: string | null;
   renameMessage: string | null;
@@ -181,6 +184,7 @@ export function FilesTabToolbar(props: FilesTabToolbarProps) {
             : 'Выберите файлы для распознавания.'}
         </p>
       </div>
+      <PolicyRecognitionStatus progress={props.recognitionProgress} />
       {props.recognitionMessage && (
         <p className="ui-status-danger-badge-xs">{props.recognitionMessage}</p>
       )}

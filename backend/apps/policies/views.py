@@ -1,5 +1,6 @@
 from datetime import timedelta
 from typing import List
+from uuid import UUID
 
 from apps.common.drive import (
     DriveError,
@@ -10,6 +11,7 @@ from apps.common.permissions import EditProtectedMixin
 from apps.common.services import manage_drive_files
 from apps.deals.models import Deal
 from apps.deals.permissions import build_deal_visibility_q
+from apps.documents.external_jobs import serialize_external_job
 from apps.finances.models import Payment
 from apps.finances.serializers import PaymentSerializer
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -55,6 +57,11 @@ from .services.move import move_policy_to_deal
 from .services.recognition import (
     PolicyRecognitionFolderMissing,
     recognize_policy_files,
+)
+from .services.recognition_jobs import (
+    enqueue_recognition,
+    latest_recognition,
+    refresh_overdue,
 )
 from .status import STATUS_VALUES, with_computed_status_flags
 
@@ -278,6 +285,17 @@ class PolicyViewSet(EditProtectedMixin, viewsets.ModelViewSet):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
+        if request.query_params.get("async") in {"1", "true"}:
+            job = enqueue_recognition(request.user, deal, file_ids)
+            if not job:
+                return Response(
+                    {"detail": "В этой сделке уже идёт распознавание других файлов."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            return Response(
+                serialize_external_job(job), status=status.HTTP_202_ACCEPTED
+            )
+
         try:
             payload = recognize_policy_files(deal, file_ids)
         except PolicyRecognitionFolderMissing as exc:
@@ -290,6 +308,23 @@ class PolicyViewSet(EditProtectedMixin, viewsets.ModelViewSet):
                 serialize_drive_error(exc), status=status.HTTP_503_SERVICE_UNAVAILABLE
             )
         return Response(payload)
+
+    @action(detail=False, methods=["get"], url_path="recognize/latest")
+    def latest_recognition(self, request):
+        try:
+            deal_id = UUID(request.query_params.get("deal_id", ""))
+        except ValueError:
+            raise DRFValidationError({"deal_id": "Укажите UUID сделки."})
+        deal = Deal.objects.filter(pk=deal_id).first()
+        if not deal or not user_can_modify_deal(request.user, deal):
+            return Response(
+                {"detail": "Сделка недоступна."}, status=status.HTTP_404_NOT_FOUND
+            )
+        job = latest_recognition(request.user, deal_id)
+        return Response(
+            serialize_external_job(refresh_overdue(job)) if job else None,
+            headers={"Cache-Control": "private, no-store"},
+        )
 
     @action(detail=False, methods=["get"], url_path="vehicle-brands")
     def vehicle_brands(self, request):

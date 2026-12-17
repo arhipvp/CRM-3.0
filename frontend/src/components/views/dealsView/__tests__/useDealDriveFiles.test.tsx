@@ -4,7 +4,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 import { resetDrivePreviewBlobCacheForTests, useDealDriveFiles } from '../hooks/useDealDriveFiles';
 import { NotificationContext } from '../../../../contexts/NotificationContext';
-import type { Deal } from '../../../../types';
+import type { Deal, PolicyRecognitionJob } from '../../../../types';
 
 vi.mock('../../../../api', () => ({
   APIError: class APIError extends Error {},
@@ -14,11 +14,16 @@ vi.mock('../../../../api', () => ({
   trashDealDriveFiles: vi.fn(),
   renameDealDriveFile: vi.fn(),
   recognizeDealPolicies: vi.fn(),
+  fetchLatestPolicyRecognition: vi.fn(),
+  fetchPolicyRecognitionJob: vi.fn(),
 }));
 
 import {
+  APIError,
   downloadDealDriveFiles,
   fetchDealDriveFiles,
+  fetchLatestPolicyRecognition,
+  fetchPolicyRecognitionJob,
   recognizeDealPolicies,
   trashDealDriveFiles,
   uploadDealDriveFile,
@@ -97,9 +102,165 @@ const renderDriveHook = (
 };
 
 describe('useDealDriveFiles', () => {
+  const job: PolicyRecognitionJob = {
+    id: 'job-1',
+    kind: 'policy_recognition',
+    status: 'running',
+    stage: 'extracting',
+    created_at: '2026-01-01T10:00:00Z',
+    started_at: '2026-01-01T10:00:01Z',
+    finished_at: null,
+    result: null,
+    error: null,
+  };
+  const completed: PolicyRecognitionJob = {
+    ...job,
+    status: 'succeeded',
+    stage: 'completed',
+    result: {
+      verification: { status: 'unverified', reason: 'timeout' },
+      results: [{ fileId: 'p', status: 'parsed', data: { policy: {} } }],
+    },
+  };
+
   beforeEach(() => {
     vi.resetAllMocks();
+    localStorage.clear();
+    vi.mocked(fetchLatestPolicyRecognition).mockResolvedValue(null);
     resetDrivePreviewBlobCacheForTests();
+  });
+
+  it('polls beyond five minutes, opens a single unverified draft and ignores duplicate starts', async () => {
+    vi.useFakeTimers();
+    try {
+      const onPolicyDraftReady = vi.fn();
+      const { resultRef } = renderDriveHook(createDeal(), { onPolicyDraftReady });
+      uploadDealDriveFileMock.mockResolvedValue({
+        id: 'p',
+        name: 'policy.pdf',
+        mimeType: 'application/pdf',
+        isFolder: false,
+      });
+      fetchDealDriveFilesMock.mockResolvedValue({ files: [], folderId: null });
+      recognizeDealPoliciesMock.mockResolvedValueOnce(job);
+      const poll = vi.mocked(fetchPolicyRecognitionJob);
+      poll
+        .mockRejectedValueOnce(new TypeError('Network unavailable'))
+        .mockResolvedValue({ ...job, stage: 'verifying' });
+      const files = [new File(['test'], 'policy.pdf')];
+      await act(async () => {
+        await Promise.all([
+          resultRef.current!.handleUploadAndRecognizePolicyFiles(files),
+          resultRef.current!.handleUploadAndRecognizePolicyFiles(files),
+        ]);
+      });
+      expect(recognizeDealPoliciesMock).toHaveBeenCalledOnce();
+      expect(uploadDealDriveFileMock).toHaveBeenCalledOnce();
+      expect(resultRef.current?.recognitionProgress?.stage).toBe('extracting');
+      await act(() => vi.advanceTimersByTimeAsync(302000));
+      expect(poll).toHaveBeenCalledTimes(151);
+      expect(resultRef.current?.recognitionProgress?.stage).toBe('verifying');
+      poll.mockResolvedValueOnce(completed);
+      await act(() => vi.advanceTimersByTimeAsync(4000));
+      expect(poll).toHaveBeenCalledTimes(152);
+      expect(resultRef.current?.isRecognizing).toBe(false);
+      expect(onPolicyDraftReady).toHaveBeenCalledOnce();
+      expect(recognizeDealPoliciesMock).toHaveBeenCalledOnce();
+      expect(onPolicyDraftReady).toHaveBeenCalledWith(
+        'deal-1',
+        { policy: {} },
+        null,
+        'p',
+        ['p'],
+        expect.objectContaining({ jobId: job.id, requiresReview: true }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the tab available when the user has no access to the latest job', async () => {
+    vi.mocked(fetchLatestPolicyRecognition).mockRejectedValueOnce(
+      Object.assign(new APIError('Unavailable', 404, '/policies/recognize/latest/'), {
+        status: 404,
+      }),
+    );
+    const { resultRef } = renderDriveHook(createDeal());
+    await act(async () => {});
+    expect(resultRef.current?.recognitionMessage).toBeNull();
+    expect(resultRef.current?.isRecognizing).toBe(false);
+  });
+
+  it('resumes the existing job after a conflict without starting a second one', async () => {
+    const onPolicyDraftReady = vi.fn();
+    const { resultRef } = renderDriveHook(createDeal(), { onPolicyDraftReady });
+    uploadDealDriveFileMock.mockResolvedValue({
+      id: 'other',
+      name: 'policy.pdf',
+      mimeType: 'application/pdf',
+      isFolder: false,
+    });
+    fetchDealDriveFilesMock.mockResolvedValue({ files: [], folderId: null });
+    recognizeDealPoliciesMock.mockRejectedValueOnce(
+      Object.assign(new APIError('Conflict', 409, '/policies/recognize/'), { status: 409 }),
+    );
+    vi.mocked(fetchLatestPolicyRecognition).mockResolvedValueOnce(completed);
+    await act(async () => {
+      await resultRef.current!.handleUploadAndRecognizePolicyFiles([new File(['t'], 'policy.pdf')]);
+    });
+    expect(recognizeDealPoliciesMock).toHaveBeenCalledOnce();
+    expect(fetchLatestPolicyRecognition).toHaveBeenCalledTimes(2);
+    expect(onPolicyDraftReady).not.toHaveBeenCalled();
+    expect(resultRef.current?.recognitionProgress?.openDraft).toBeDefined();
+  });
+
+  it('does not offer a draft when every file in a completed job failed', async () => {
+    vi.mocked(fetchLatestPolicyRecognition).mockResolvedValueOnce({
+      ...completed,
+      result: { results: [{ fileId: 'p', status: 'error', message: 'Не удалось прочитать файл' }] },
+    });
+    const { resultRef } = renderDriveHook(createDeal());
+    await waitFor(() => expect(resultRef.current?.recognitionMessage).toContain('прочитать файл'));
+    expect(resultRef.current?.recognitionProgress).toBeUndefined();
+  });
+
+  it('restores a draft on demand without a new POST and hides it after saving', async () => {
+    const onPolicyDraftReady = vi.fn();
+    vi.mocked(fetchLatestPolicyRecognition).mockResolvedValue(completed);
+    const { resultRef, unmount } = renderDriveHook(createDeal(), { onPolicyDraftReady });
+    await waitFor(() => expect(resultRef.current?.recognitionProgress?.openDraft).toBeDefined());
+    expect(onPolicyDraftReady).not.toHaveBeenCalled();
+    act(() => resultRef.current?.recognitionProgress?.openDraft?.());
+    expect(onPolicyDraftReady).toHaveBeenCalledOnce();
+    act(() => onPolicyDraftReady.mock.calls[0][5].onSaved());
+    expect(resultRef.current?.recognitionProgress).toBeUndefined();
+    unmount();
+    const restored = renderDriveHook(createDeal(), { onPolicyDraftReady });
+    await act(async () => {});
+    expect(restored.resultRef.current?.recognitionProgress).toBeUndefined();
+    expect(recognizeDealPoliciesMock).not.toHaveBeenCalled();
+  });
+
+  it('ignores a late result on another deal and displays the current worker error', async () => {
+    let finish!: (value: PolicyRecognitionJob) => void;
+    vi.mocked(fetchLatestPolicyRecognition)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      )
+      .mockResolvedValueOnce({
+        ...job,
+        status: 'failed',
+        stage: 'failed',
+        error: 'Ошибка сервиса',
+      });
+    const { resultRef, rerenderDeal } = renderDriveHook(createDeal());
+    rerenderDeal(createDeal({ id: 'deal-2' }));
+    await act(async () => finish(completed));
+    expect(resultRef.current?.recognitionMessage).toBe('Ошибка сервиса');
+    expect(resultRef.current?.recognitionProgress).toBeUndefined();
+    expect(resultRef.current?.recognitionResults).toEqual([]);
   });
 
   it('loads files and reports new folders', async () => {
@@ -353,7 +514,10 @@ describe('useDealDriveFiles', () => {
       fileName: 'policy.pdf',
     };
     fetchDealDriveFilesMock.mockResolvedValue({ files, folderId: null });
-    recognizeDealPoliciesMock.mockResolvedValueOnce({ results: [parsedResult] });
+    const linkedFiles = files
+      .slice(1)
+      .map((file) => ({ fileId: file.id, status: 'parsed' as const }));
+    recognizeDealPoliciesMock.mockResolvedValueOnce({ results: [parsedResult, ...linkedFiles] });
 
     const onPolicyDraftReady = vi.fn();
     const { resultRef } = renderDriveHook(deal, { onPolicyDraftReady });
@@ -384,7 +548,7 @@ describe('useDealDriveFiles', () => {
       );
     });
 
-    expect(resultRef.current?.recognitionResults).toEqual([parsedResult]);
+    expect(resultRef.current?.recognitionResults).toEqual([parsedResult, ...linkedFiles]);
   });
 
   it('uploads policy documents and images, recognizes their ids and opens a policy draft', async () => {
@@ -423,7 +587,9 @@ describe('useDealDriveFiles', () => {
       .mockResolvedValueOnce(uploadedFiles[0])
       .mockResolvedValueOnce(uploadedFiles[1]);
     fetchDealDriveFilesMock.mockResolvedValue({ files: uploadedFiles, folderId: null });
-    recognizeDealPoliciesMock.mockResolvedValueOnce({ results: [parsedResult] });
+    recognizeDealPoliciesMock.mockResolvedValueOnce({
+      results: [parsedResult, { fileId: uploadedFiles[1].id, status: 'parsed' }],
+    });
     const onPolicyDraftReady = vi.fn();
     const { resultRef } = renderDriveHook(deal, { onPolicyDraftReady });
 
@@ -493,7 +659,7 @@ describe('useDealDriveFiles', () => {
       { policy: {} },
       'valid.pdf',
       'file-1',
-      ['file-1', 'file-2'],
+      ['file-1'],
     );
   });
 

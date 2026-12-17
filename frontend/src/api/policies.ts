@@ -2,7 +2,8 @@ import type {
   Payment,
   PoliciesKPI,
   Policy,
-  PolicyRecognitionResult,
+  PolicyRecognitionJob,
+  PolicyRecognitionPayload,
   SellerDashboardResponse,
 } from '../types';
 import { request } from './request';
@@ -316,18 +317,10 @@ export async function deletePolicy(id: string): Promise<void> {
   await request(`/policies/${id}/`, { method: 'DELETE' });
 }
 
-export async function recognizeDealPolicies(
-  dealId: string,
-  fileIds: string[],
-): Promise<{ results: PolicyRecognitionResult[] }> {
-  const payload = await request<{ results?: unknown[] }>('/policies/recognize/', {
-    method: 'POST',
-    body: JSON.stringify({ deal_id: dealId, file_ids: fileIds }),
-  });
-  const rawResults = Array.isArray(payload?.results)
-    ? (payload.results as Record<string, unknown>[])
-    : [];
+function mapRecognitionPayload(payload: PolicyRecognitionPayload): PolicyRecognitionPayload {
+  const rawResults: unknown[] = Array.isArray(payload?.results) ? payload.results : [];
   return {
+    ...(payload.verification && { verification: payload.verification }),
     results: rawResults.map((raw) => {
       const item = raw as Record<string, unknown>;
       const statusValue = toStringValue(item.status ?? item.state);
@@ -345,6 +338,42 @@ export async function recognizeDealPolicies(
       };
     }),
   };
+}
+
+function mapRecognitionJob(job: PolicyRecognitionJob): PolicyRecognitionJob {
+  if (job.kind !== 'policy_recognition' || !job.id) {
+    throw new Error('Не удалось получить задание распознавания полиса.');
+  }
+  return { ...job, result: job.result ? mapRecognitionPayload(job.result) : null };
+}
+
+export async function recognizeDealPolicies(
+  dealId: string,
+  fileIds: string[],
+): Promise<PolicyRecognitionJob | PolicyRecognitionPayload> {
+  const payload = await request<PolicyRecognitionJob | PolicyRecognitionPayload>(
+    '/policies/recognize/?async=1',
+    { method: 'POST', body: JSON.stringify({ deal_id: dealId, file_ids: fileIds }) },
+  );
+  // Пока обновляется backend, старая версия может сразу вернуть результат.
+  return 'results' in payload ? mapRecognitionPayload(payload) : mapRecognitionJob(payload);
+}
+
+export async function fetchLatestPolicyRecognition(dealId: string, signal: AbortSignal) {
+  const job = await request<PolicyRecognitionJob | null>(
+    `/policies/recognize/latest/?deal_id=${encodeURIComponent(dealId)}`,
+    { signal, cache: 'no-store' },
+  );
+  return job ? mapRecognitionJob(job) : null;
+}
+
+export async function fetchPolicyRecognitionJob(jobId: string, signal: AbortSignal) {
+  const job = await request<PolicyRecognitionJob>(`/external-jobs/${encodeURIComponent(jobId)}/`, {
+    signal,
+    cache: 'no-store',
+  });
+  if (job.id !== jobId) throw new Error('Получено другое задание распознавания.');
+  return mapRecognitionJob(job);
 }
 
 export async function fetchVehicleBrands(): Promise<string[]> {

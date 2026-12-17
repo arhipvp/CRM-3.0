@@ -120,6 +120,15 @@ const driveFile = (overrides: Partial<DriveFile>): DriveFile => ({
 });
 
 describe('FilesTab', () => {
+  it('shows the verification stage and elapsed minutes', () => {
+    renderWithProviders({
+      isRecognizing: true,
+      recognitionProgress: { since: Date.now() - 312000, stage: 'verifying' },
+    });
+    expect(screen.getByText('Самопроверка данных')).toBeVisible();
+    expect(screen.getByRole('timer')).toHaveTextContent('05:12');
+  });
+
   it('shows a detailed AI recognition error for the failed file', () => {
     renderWithProviders({
       recognitionResults: [

@@ -46,6 +46,26 @@ const renderForm = (
   );
 
 describe('AddPolicyForm', () => {
+  it('requires manual confirmation for an unverified recognition draft only', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    renderForm(
+      buildInitialValues([
+        { amount: '10000', scheduledDate: '2026-01-13', incomes: [], expenses: [] },
+      ]),
+      { isEditing: false, requiresManualReview: true, onSubmit },
+    );
+    expect(screen.getByText('Автоматическая проверка не завершена.')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Контрагенты и финансы' }));
+    const save = screen.getByRole('button', { name: 'Сохранить полис' });
+    expect(save).toBeDisabled();
+    fireEvent.submit(save.closest('form')!);
+    expect(onSubmit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Данные сверены с полисом' }));
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+  });
+
   it('displays legacy record dates without submitting them while retaining premium payment date', async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     renderForm(

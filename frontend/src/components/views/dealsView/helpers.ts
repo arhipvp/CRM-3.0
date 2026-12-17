@@ -201,7 +201,7 @@ export const getPolicySortValue = (policy: Policy, key: PolicySortKey) => {
 
 export const formatRecognitionSummary = (result: PolicyRecognitionResult) => {
   if (result.status === 'parsed') {
-    return 'Полис распознан, можно перейти к заполнению.';
+    return result.data ? 'Данные извлечены в черновик.' : 'Учтено при распознавании полиса.';
   }
   return result.message ?? 'Ошибка при распознавании полиса';
 };

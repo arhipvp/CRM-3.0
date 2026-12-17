@@ -30,6 +30,7 @@ function FilesTabContent({
   isRecognizing,
   recognitionResults,
   recognitionMessage,
+  recognitionProgress,
   isTrashing,
   trashMessage,
   handleTrashSelectedFiles,
@@ -389,6 +390,7 @@ function FilesTabContent({
         onOpenMoveDialog={() => moveInteraction.setIsDialogOpen(true)}
         driveError={driveError}
         recognitionMessage={recognitionMessage}
+        recognitionProgress={recognitionProgress}
         trashMessage={trashMessage}
         downloadMessage={downloadMessage}
         renameMessage={renameMessage}

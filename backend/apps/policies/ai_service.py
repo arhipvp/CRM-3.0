@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import tempfile
 import time
+from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
@@ -591,6 +593,26 @@ class PolicyRecognitionError(AIRecognitionError):
     def __init__(self, message: str, transcript: str = "", **kwargs) -> None:
         super().__init__(message, **kwargs)
         self.transcript = transcript
+
+
+@dataclass(frozen=True)
+class PolicyRecognitionRun:
+    """Ограничения и события одного фонового распознавания."""
+
+    deadline: float
+    on_stage: Callable[[str], None] | None
+    on_draft: Callable[[dict], None]
+
+    def remaining(self) -> float:
+        seconds = self.deadline - time.monotonic()
+        if seconds <= 0:
+            raise PolicyRecognitionError(
+                "Истекло время распознавания полиса.",
+                code="ai_timeout",
+                retryable=True,
+                status_code=504,
+            )
+        return seconds
 
 
 def _to_data_uri(image_bytes: bytes, mime_type: str) -> str:
@@ -1529,11 +1551,16 @@ def _chat_request(
     cancel_cb: Callable[[], bool] | None = None,
     policy_model: bool = True,
     use_tools: bool = True,
+    run: PolicyRecognitionRun | None = None,
 ) -> str:
     api_key, base_url, model = _resolve_ai_client_config(policy_model=policy_model)
     started_at = time.monotonic()
-    client_kwargs: dict[str, str] = {"api_key": api_key, "base_url": base_url}
-    client = openai.OpenAI(**client_kwargs)
+    if run is None:
+        client = openai.OpenAI(api_key=api_key, base_url=base_url)
+    else:
+        client = openai.OpenAI(
+            api_key=api_key, base_url=base_url, timeout=run.remaining(), max_retries=0
+        )
     logger.debug(
         "Используем AI-провайдера (model=%s, base_url=%s)",
         model,
@@ -1653,18 +1680,23 @@ def _chat(
     cancel_cb: Callable[[], bool] | None = None,
     policy_model: bool = True,
     use_tools: bool = True,
+    run: PolicyRecognitionRun | None = None,
 ) -> str:
     """Выполнить запрос к AI и записать безопасный результат ошибки."""
 
     started_at = time.monotonic()
     try:
-        return _chat_request(
+        result = _chat_request(
             messages,
             progress_cb=progress_cb,
             cancel_cb=cancel_cb,
             policy_model=policy_model,
             use_tools=use_tools,
+            run=run,
         )
+        if run is not None:
+            run.remaining()
+        return result
     except Exception as exc:
         model = getattr(settings, "AI_MODEL", "") or "google/gemini-2.5-flash-lite"
         if policy_model:
@@ -1692,14 +1724,40 @@ def _chat(
             duration_ms=round((time.monotonic() - started_at) * 1000),
         )
         classified = classify_ai_error(exc)
+        message = classified.message
+        if run and classified.provider_text:
+            # Не записывать в результат задания фрагменты запроса из ответа сервиса.
+            message = message.removesuffix(
+                f" Ответ Polza.ai: {classified.provider_text}"
+            )
         raise PolicyRecognitionError(
-            classified.message,
+            message,
             code=classified.code,
             retryable=classified.retryable,
             status_code=classified.status_code,
             cause=classified.cause,
-            provider_text=classified.provider_text,
+            provider_text="" if run else classified.provider_text,
         ) from exc
+
+
+def _validated_policy_draft(data: dict, source_text: str) -> dict | None:
+    """Допускать к ручной сверке только пригодные для формы данные."""
+    try:
+        _validate_policy_payload(data)
+        policy = data["policy"]
+        start = datetime.fromisoformat(policy["start_date"])
+        end = datetime.fromisoformat(policy["end_date"])
+        if end < start or not policy["policy_number"].strip():
+            return None
+        for payment in data["payments"]:
+            datetime.fromisoformat(payment["payment_date"])
+            datetime.fromisoformat(payment["actual_payment_date"])
+            # Нормализация некорректной или пропущенной суммы возвращает "0".
+            if not 0 < Decimal(payment["amount"]) < 10**10:
+                return None
+    except (ValidationError, PolicyRecognitionError, ValueError, InvalidOperation):
+        return None
+    return _reconcile_policy_vin(deepcopy(data), source_text)
 
 
 def recognize_policy_interactive(
@@ -1712,6 +1770,7 @@ def recognize_policy_interactive(
     progress_cb: Callable[[str, str], None] | None = None,
     cancel_cb: Callable[[], bool] | None = None,
     use_policy_model: bool = True,
+    run: PolicyRecognitionRun | None = None,
 ) -> Tuple[dict, str, List[dict]]:
     """Распознать полис и вернуть JSON, транскрипт и сообщения."""
 
@@ -1741,20 +1800,24 @@ def recognize_policy_interactive(
             if content:
                 progress_cb(message["role"], content)
 
-    for attempt in range(MAX_ATTEMPTS):
+    attempts = 1 if run else MAX_ATTEMPTS
+    for attempt in range(attempts):
         _check_cancel()
+        if run and run.on_stage:
+            run.on_stage("extracting")
         answer = _chat(
             messages,
             progress_cb=progress_cb,
             cancel_cb=cancel_cb,
             policy_model=use_policy_model,
             use_tools=False,
+            run=run,
         )
         messages.append({"role": "assistant", "content": answer})
         try:
             draft_data = _parse_policy_answer(answer, validate_payload=False)
         except json.JSONDecodeError as exc:
-            if attempt == MAX_ATTEMPTS - 1:
+            if attempt == attempts - 1:
                 transcript = _log_conversation("text", messages)
                 raise PolicyRecognitionError(
                     f"Не удалось разобрать JSON: {exc}", transcript
@@ -1765,6 +1828,10 @@ def recognize_policy_interactive(
             continue
 
         formal_issues = _collect_formal_issues(draft_data)
+        if run and not formal_issues:
+            draft = _validated_policy_draft(draft_data, text)
+            if draft is not None:
+                run.on_draft(draft)
         verify_message = _build_verification_message(text, draft_data, formal_issues)
         verification_images = _verification_visual_content(messages)
         verify_messages = [
@@ -1792,24 +1859,31 @@ def recognize_policy_interactive(
         if progress_cb:
             progress_cb("user", verify_message)
         _check_cancel()
+        if run and run.on_stage:
+            run.on_stage("verifying")
         verify_answer = _chat(
             verify_messages,
             progress_cb=progress_cb,
             cancel_cb=cancel_cb,
             policy_model=use_policy_model,
             use_tools=False,
+            run=run,
         )
         messages.extend(verify_messages)
         messages.append({"role": "assistant", "content": verify_answer})
 
         try:
             data = _parse_policy_answer(verify_answer, validate_payload=False)
-            if not verification_images:
+            if (
+                not verification_images
+                and isinstance(draft_data, dict)
+                and isinstance(data, dict)
+            ):
                 data = _preserve_source_supported_values(draft_data, data, text)
             data = _reconcile_policy_vin(data, text)
             _validate_policy_payload(data)
         except json.JSONDecodeError as exc:
-            if attempt == MAX_ATTEMPTS - 1:
+            if attempt == attempts - 1:
                 transcript = _log_conversation("text", messages)
                 raise PolicyRecognitionError(
                     f"Не удалось разобрать JSON самопроверки: {exc}", transcript
@@ -1819,12 +1893,17 @@ def recognize_policy_interactive(
             messages.append({"role": "user", "content": REMINDER})
             continue
         except ValidationError as exc:
-            reminder_message = _build_retry_message_for_validation(exc)
-            if attempt == MAX_ATTEMPTS - 1:
+            if attempt == attempts - 1:
                 transcript = _log_conversation("text", messages)
+                if run:
+                    raise PolicyRecognitionError(
+                        "Ответ после самопроверки не соответствует схеме полиса.",
+                        code="ai_invalid_response",
+                    ) from exc
                 raise PolicyRecognitionError(
                     f"Ошибка валидации схемы после самопроверки: {exc}", transcript
                 )
+            reminder_message = _build_retry_message_for_validation(exc)
             if progress_cb:
                 progress_cb("user", reminder_message)
             messages.append({"role": "user", "content": reminder_message})
@@ -1843,6 +1922,7 @@ def recognize_policy_from_text(
     extra_types: List[CatalogEntry] | None = None,
     extra_banks: List[CatalogEntry] | None = None,
     use_policy_model: bool = True,
+    run: PolicyRecognitionRun | None = None,
 ) -> Tuple[dict, str]:
     """Распознать полис по тексту."""
 
@@ -1852,6 +1932,7 @@ def recognize_policy_from_text(
         extra_types=extra_types,
         extra_banks=extra_banks,
         use_policy_model=use_policy_model,
+        run=run,
     )
     return data, transcript
 
@@ -1862,6 +1943,7 @@ def recognize_policy_from_pdf_images(
     extra_companies: List[CatalogEntry] | None = None,
     extra_types: List[CatalogEntry] | None = None,
     extra_banks: List[CatalogEntry] | None = None,
+    run: PolicyRecognitionRun | None = None,
 ) -> Tuple[dict, str]:
     """Распознать полис по тексту и визуальным входам в одном запросе."""
 
@@ -1879,6 +1961,7 @@ def recognize_policy_from_pdf_images(
         extra_companies=extra_companies,
         extra_types=extra_types,
         extra_banks=extra_banks,
+        run=run,
     )
     return data, f"[vision fallback]\n{transcript}"
 

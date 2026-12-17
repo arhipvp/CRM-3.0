@@ -1,13 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { usePolicyRecognition } from './usePolicyRecognition';
 import { useNotification } from '../../../../contexts/NotificationContext';
-import type { Deal, DriveFile, PolicyRecognitionResult } from '../../../../types';
+import type {
+  Deal,
+  DriveFile,
+  PolicyDraftReadyHandler,
+  PolicyRecognitionContext,
+  PolicyRecognitionPayload,
+  PolicyRecognitionResult,
+} from '../../../../types';
 import { formatErrorMessage } from '../../../../utils/formatErrorMessage';
 import {
   downloadDealDriveFiles,
   fetchDealDriveFiles,
   moveDealDriveFiles,
-  recognizeDealPolicies,
   renameDealDriveFile,
   trashDealDriveFiles,
   uploadDealDriveFile,
@@ -15,17 +22,12 @@ import {
 
 interface UseDealDriveFilesParams {
   selectedDeal: Deal | null;
+  userId?: string;
   onDriveFolderCreated: (dealId: string, folderId: string) => void;
   onConfirmAction?: (message: string) => Promise<boolean>;
   onConfirmDeleteFile?: (fileName: string, isFolder: boolean) => Promise<boolean>;
   onRefreshPolicies?: () => Promise<void>;
-  onPolicyDraftReady?: (
-    dealId: string,
-    parsed: Record<string, unknown>,
-    fileName?: string | null,
-    fileId?: string | null,
-    parsedFileIds?: string[],
-  ) => void;
+  onPolicyDraftReady?: PolicyDraftReadyHandler;
 }
 
 const sortDriveFiles = (files: DriveFile[], direction: 'asc' | 'desc'): DriveFile[] => {
@@ -179,6 +181,7 @@ export const resetDrivePreviewBlobCacheForTests = (): void => {
 
 export const useDealDriveFiles = ({
   selectedDeal,
+  userId,
   onDriveFolderCreated,
   onConfirmAction,
   onConfirmDeleteFile,
@@ -194,9 +197,6 @@ export const useDealDriveFiles = ({
   const [isDriveLoading, setIsDriveLoading] = useState(false);
   const [driveError, setDriveError] = useState<string | null>(null);
   const [selectedDriveFileIds, setSelectedDriveFileIds] = useState<string[]>([]);
-  const [isRecognizing, setRecognizing] = useState(false);
-  const [recognitionResults, setRecognitionResults] = useState<PolicyRecognitionResult[]>([]);
-  const [recognitionMessage, setRecognitionMessage] = useState<string | null>(null);
   const [isTrashing, setIsTrashing] = useState(false);
   const [trashMessage, setTrashMessage] = useState<string | null>(null);
   const [isDownloading, setIsDownloading] = useState(false);
@@ -225,9 +225,6 @@ export const useDealDriveFiles = ({
 
   useEffect(() => {
     setSelectedDriveFileIds(selectedDeal?.calculationSourceFileIds ?? []);
-    setRecognizing(false);
-    setRecognitionResults([]);
-    setRecognitionMessage(null);
     setIsTrashing(false);
     setTrashMessage(null);
     setDownloadMessage(null);
@@ -505,38 +502,38 @@ export const useDealDriveFiles = ({
     [selectedDriveFileIds, selectedDriveFiles],
   );
 
-  const handleRecognitionResults = useCallback(
-    async (
-      currentDealId: string,
-      results: PolicyRecognitionResult[],
-      recognizedFileIds: string[],
-    ) => {
-      setRecognitionResults(results);
+  const {
+    isRecognizing,
+    results: recognitionResults,
+    message,
+    setMessage: setRecognitionMessage,
+    progress: recognitionProgress,
+    start,
+  } = usePolicyRecognition(
+    selectedDeal?.deletedAt ? undefined : selectedDeal?.id,
+    userId,
+    ({ results }: PolicyRecognitionPayload, context?: PolicyRecognitionContext) => {
+      if (!selectedDeal) return;
       setSelectedDriveFileIds([]);
-      const failureMessage = formatRecognitionFailure(results);
-      if (failureMessage) {
-        addNotification(failureMessage, 'error', 7000);
-      }
-      const parsedFileIds = results
-        .filter((result) => result.status === 'parsed' && result.fileId)
-        .map((result) => result.fileId!);
+      const failure = formatRecognitionFailure(results);
+      if (failure) addNotification(failure, 'error', 7000);
       const parsed = results.find((result) => result.status === 'parsed' && result.data);
-      if (parsed && onPolicyDraftReady) {
-        const sourceFileIds = recognizedFileIds.length ? recognizedFileIds : parsedFileIds;
+      if (parsed?.data && onPolicyDraftReady) {
         onPolicyDraftReady(
-          currentDealId,
-          parsed.data!,
+          selectedDeal.id,
+          parsed.data,
           parsed.fileName ?? null,
           parsed.fileId ?? null,
-          sourceFileIds,
+          results.filter((item) => item.status === 'parsed').map((item) => item.fileId),
+          ...(context ? [context] : []),
         );
       }
-      if (onRefreshPolicies) {
-        await onRefreshPolicies();
-      }
+      void onRefreshPolicies?.().catch(() => {
+        addNotification('Не удалось обновить список полисов.', 'error', 7000);
+      });
     },
-    [addNotification, onPolicyDraftReady, onRefreshPolicies],
   );
+  const recognitionMessage = message ?? formatRecognitionFailure(recognitionResults);
 
   const handleRecognizePolicies = useCallback(async () => {
     const deal = selectedDeal;
@@ -554,33 +551,8 @@ export const useDealDriveFiles = ({
       return;
     }
 
-    const currentDealId = deal.id;
-    latestDealIdRef.current = currentDealId;
-    setRecognizing(true);
-    setRecognitionMessage(null);
-
-    try {
-      const { results } = await recognizeDealPolicies(currentDealId, selectedDriveFileIds);
-      if (latestDealIdRef.current !== currentDealId) {
-        return;
-      }
-      await handleRecognitionResults(currentDealId, results, selectedDriveFileIds);
-    } catch (error) {
-      if (latestDealIdRef.current !== currentDealId) {
-        return;
-      }
-      console.error('Ошибка распознавания:', error);
-      setRecognitionMessage(
-        error instanceof Error
-          ? error.message
-          : 'Не удалось распознать документы. Попробуйте ещё раз.',
-      );
-    } finally {
-      if (latestDealIdRef.current === currentDealId) {
-        setRecognizing(false);
-      }
-    }
-  }, [canRecognizeSelectedFiles, handleRecognitionResults, selectedDeal, selectedDriveFileIds]);
+    await start(selectedDriveFileIds);
+  }, [canRecognizeSelectedFiles, selectedDeal, selectedDriveFileIds, setRecognitionMessage, start]);
 
   const handleUploadAndRecognizePolicyFiles = useCallback(
     async (files: File[]) => {
@@ -599,45 +571,15 @@ export const useDealDriveFiles = ({
         return;
       }
 
-      const currentDealId = deal.id;
-      const includeDeleted = Boolean(deal.deletedAt);
-      latestDealIdRef.current = currentDealId;
-      setRecognizing(true);
-      setRecognitionMessage(null);
-
-      try {
+      await start(async (signal) => {
         const uploadedFiles = await Promise.all(
-          files.map((file) => uploadDealDriveFile(currentDealId, file, includeDeleted)),
+          files.map((file) => uploadDealDriveFile(deal.id, file, Boolean(deal.deletedAt))),
         );
-        if (latestDealIdRef.current !== currentDealId) {
-          return;
-        }
-
-        await loadDriveFiles();
-        const uploadedFileIds = uploadedFiles.map((file) => file.id).filter(Boolean);
-        const { results } = await recognizeDealPolicies(currentDealId, uploadedFileIds);
-        if (latestDealIdRef.current !== currentDealId) {
-          return;
-        }
-        await handleRecognitionResults(currentDealId, results, uploadedFileIds);
-      } catch (error) {
-        if (latestDealIdRef.current !== currentDealId) {
-          return;
-        }
-        console.error('Ошибка загрузки и распознавания полиса:', error);
-        setRecognitionMessage(
-          formatErrorMessage(
-            error,
-            'Не удалось загрузить и распознать документы. Попробуйте ещё раз.',
-          ),
-        );
-      } finally {
-        if (latestDealIdRef.current === currentDealId) {
-          setRecognizing(false);
-        }
-      }
+        if (!signal.aborted) await loadDriveFiles();
+        return uploadedFiles.map((file) => file.id).filter(Boolean);
+      });
     },
-    [handleRecognitionResults, loadDriveFiles, selectedDeal],
+    [start, setRecognitionMessage, loadDriveFiles, selectedDeal],
   );
 
   const handleTrashSelectedFiles = useCallback(async () => {
@@ -944,6 +886,7 @@ export const useDealDriveFiles = ({
     isRecognizing,
     recognitionResults,
     recognitionMessage,
+    recognitionProgress,
     isTrashing,
     trashMessage,
     isDownloading,
