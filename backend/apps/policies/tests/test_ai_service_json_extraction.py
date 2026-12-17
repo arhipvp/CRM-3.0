@@ -2,7 +2,12 @@
 
 import json
 
-from apps.policies.ai_service import _extract_json_from_answer, _parse_policy_answer
+from apps.policies.ai_service import (
+    _build_prompt,
+    _collect_formal_issues,
+    _extract_json_from_answer,
+    _parse_policy_answer,
+)
 from django.test import SimpleTestCase
 
 
@@ -69,7 +74,19 @@ class PolicyAiCascoFieldsTests(SimpleTestCase):
         self.assertEqual(policy["deductible"], "15000")
         self.assertIs(policy["official_dealer"], True)
         self.assertIs(policy["gap"], True)
-        self.assertEqual(policy["note"], "импортировано с помощью ИИ")
+        self.assertEqual(policy["note"], "другое значение")
+        self.assertFalse(
+            any("policy.note" in issue for issue in _collect_formal_issues(data))
+        )
+
+    def test_import_note_is_not_forced_in_either_prompt_or_when_absent(self):
+        for mode in ("extract", "verify"):
+            self.assertNotIn("импортировано с помощью ИИ", _build_prompt(mode=mode))
+        payload = json.loads(self._payload())
+        del payload["policy"]["note"]
+        self.assertEqual(
+            _parse_policy_answer(json.dumps(payload))["policy"]["note"], ""
+        )
 
     def test_parse_policy_answer_defaults_unknown_casco_fields(self) -> None:
         data = _parse_policy_answer(

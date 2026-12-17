@@ -28,7 +28,9 @@ def _read(stream, queue, cancelled):
 def stream_answer(client, request, run):
     """Process only visible text. All callbacks run on the worker's main thread."""
     started = monotonic()
-    first = last = None
+    first = None
+    last = started
+    frames = 0
     usage = {}
     parts = []
     count = 0
@@ -43,12 +45,13 @@ def stream_answer(client, request, run):
             stream=True,
             extra_body={"stream_options": {"include_usage": True}},
         )
+        run.emit("processing", message="Polza.ai открыла поток ответа.")
         Thread(target=_read, args=(stream, queue, cancelled), daemon=True).start()
         while True:
             wait = run.remaining()
             if stop_at is not None:
                 wait = min(wait, stop_at + USAGE_GRACE_SECONDS - monotonic())
-            elif last is not None:
+            else:
                 wait = min(wait, last + IDLE_SECONDS - monotonic())
             try:
                 if wait <= 0:
@@ -58,7 +61,11 @@ def stream_answer(client, request, run):
                 if stop_at is not None:
                     break
                 raise AIRecognitionError(
-                    "Превышено время ожидания данных Polza.ai.",
+                    (
+                        "Polza.ai не передала первый фрагмент текста за отведённое время."
+                        if first is None
+                        else "Превышено время ожидания данных Polza.ai."
+                    ),
                     code="ai_timeout",
                     status_code=504,
                 ) from exc
@@ -79,6 +86,13 @@ def stream_answer(client, request, run):
                 ) from chunk
             if chunk is None:
                 break
+            frames += 1
+            if frames == 1:
+                run.emit(
+                    "processing",
+                    message="Получен первый пакет потока Polza.ai.",
+                    generation_id=getattr(chunk, "id", None),
+                )
             if stats := getattr(chunk, "usage", None):
                 usage = {
                     key: getattr(stats, key, None)
@@ -96,6 +110,13 @@ def stream_answer(client, request, run):
                 stop_at = monotonic()
             text = getattr(choice.delta, "content", None)
             if not text:
+                # The model can be active before it starts returning visible JSON.
+                # Never store reasoning or let empty heartbeat frames prolong a stall.
+                if first is None and (
+                    getattr(choice.delta, "reasoning_content", None)
+                    or getattr(choice.delta, "reasoning", None)
+                ):
+                    last = monotonic()
                 continue
             last = monotonic()
             if first is None:
@@ -125,6 +146,7 @@ def stream_answer(client, request, run):
             "response_end",
             status=status,
             characters=count,
+            frames=frames,
             usage=usage,
             first_token_ms=None if first is None else round((first - started) * 1000),
             duration_ms=round((monotonic() - started) * 1000),

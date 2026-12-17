@@ -29,7 +29,7 @@ from docx import Document
 from PIL import Image, ImageOps, UnidentifiedImageError
 from PyPDF2 import PdfReader
 
-from .recognition_stream import stream_answer
+from .recognition_stream import IDLE_SECONDS, stream_answer
 
 logger = logging.getLogger(__name__)
 
@@ -47,8 +47,6 @@ else:
     HAVE_JSONSCHEMA = True
 
 
-NOTE_VALUE = "импортировано с помощью ИИ"
-
 CONTROL_CHARS_RE = re.compile(r"[\x00-\x1F\x7F]")
 BAD_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]")
 WHITESPACE_RE = re.compile(r"\s+")
@@ -65,9 +63,6 @@ DEFAULT_PROMPT = """Ты — ассистент, отвечающий за им�
 Текст может включать несколько документов (уведомление, заявление, полис и т.п.), но все они относятся к одному договору.
 
 СПЕЦИАЛЬНЫЕ ПРАВИЛА
-note
-Всегда "импортировано с помощью ИИ" — без исключений.
-
 contractor
 Всегда пустое поле. Никогда не заполняется, даже если страхователь указан в документе.
 
@@ -132,7 +127,6 @@ payments
 Сформируй итоговый JSON.
 
 ЧЕКЛИСТ ПЕРЕД ВЫДАЧЕЙ JSON
- note = "импортировано с помощью ИИ"
  Все даты в формате YYYY-MM-DD
  VIN указан? → обязателен
  VIN состоит из 17 латинских букв и цифр
@@ -1358,7 +1352,7 @@ def _normalize_policy_payload(data: dict) -> dict:
         if not _is_mortgage_type(policy.get("insurance_type")):
             policy["mortgage_bank"] = ""
             policy["loan_agreement_number"] = ""
-        policy["note"] = NOTE_VALUE
+        policy["note"] = _sanitize_text(policy.get("note"))
         for key in ("start_date", "end_date"):
             normalized = _normalize_date(policy.get(key))
             if normalized:
@@ -1437,8 +1431,6 @@ def _collect_formal_issues(data: dict) -> list[str]:
         if key not in policy:
             issues.append(f"В policy отсутствует ключ {key!r}.")
 
-    if policy.get("note") != NOTE_VALUE:
-        issues.append(f"policy.note должен быть строго {NOTE_VALUE!r}.")
     if str(policy.get("contractor") or "").strip():
         issues.append("policy.contractor должен оставаться пустой строкой.")
     for key in ("start_date", "end_date"):
@@ -1579,7 +1571,10 @@ def _chat_request(
         client = openai.OpenAI(api_key=api_key, base_url=base_url)
     else:
         client = openai.OpenAI(
-            api_key=api_key, base_url=base_url, timeout=run.remaining(), max_retries=0
+            api_key=api_key,
+            base_url=base_url,
+            timeout=min(run.remaining(), IDLE_SECONDS),
+            max_retries=0,
         )
     logger.debug(
         "Используем AI-провайдера (model=%s, base_url=%s)",

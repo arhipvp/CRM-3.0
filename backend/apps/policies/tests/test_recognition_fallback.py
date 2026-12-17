@@ -91,9 +91,9 @@ class RecognitionFallbackTests(SimpleTestCase):
             return (part for part in [chunk(answer(number=str(self.now)), "stop")])
 
         sdk.return_value.chat.completions.create.side_effect = respond
-        result = self.recognize()
+        result = self.recognize(deadline=500)
         self.assertEqual(self.events, ["extracting", "draft", "verifying"])
-        self.assertEqual([c.kwargs["timeout"] for c in sdk.call_args_list], [600, 250])
+        self.assertEqual([c.kwargs["timeout"] for c in sdk.call_args_list], [90, 50])
         self.assertEqual([c.kwargs["max_retries"] for c in sdk.call_args_list], [0, 0])
         self.assertEqual(result["verification"], {"status": "verified"})
         self.assertEqual(result["results"][1]["data"]["policy"]["policy_number"], "470")
@@ -253,6 +253,34 @@ class RecognitionFallbackTests(SimpleTestCase):
             self.assertEqual(len(self.drafts), 1)
         finally:
             release.set()
+
+    @patch("apps.policies.recognition_stream.IDLE_SECONDS", 0.10)
+    def test_idle_before_first_visible_text_does_not_wait_for_global_deadline(self):
+        for initial in ([], [chunk(id="gen_test")]):
+            with self.subTest(initial=bool(initial)):
+                release = Event()
+
+                def stalled():
+                    yield from initial
+                    release.wait(5)
+
+                try:
+                    result = self.stream(stalled())
+                    self.assertFalse(release.is_set())
+                    self.assertEqual(
+                        result["results"][0]["error"]["code"], "ai_timeout"
+                    )
+                    self.assertFalse(self.drafts)
+                    self.assertNotIn("PRIVATE", str(self.journal))
+                    if initial:
+                        self.assertIn("gen_test", str(self.journal))
+                    end = next(
+                        data for kind, data in self.journal if kind == "response_end"
+                    )
+                    self.assertEqual(end["frames"], len(initial))
+                    self.assertIsNone(end["first_token_ms"])
+                finally:
+                    release.set()
 
     @patch("apps.policies.recognition_stream.USAGE_GRACE_SECONDS", 0.05)
     def test_stop_does_not_wait_for_socket_close(self):
