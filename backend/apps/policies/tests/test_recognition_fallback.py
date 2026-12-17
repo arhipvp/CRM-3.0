@@ -3,6 +3,7 @@ from io import BytesIO
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import uuid4
 
 import httpx
 import openai
@@ -135,7 +136,7 @@ class RecognitionFallbackTests(SimpleTestCase):
             self.assertEqual(create.call_count, len(streams))
             return result
 
-    @override_settings(AI_API_KEY="test", AI_BASE_URL="https://example.invalid/v1")
+    @override_settings(AI_API_KEY=uuid4().hex, AI_BASE_URL="https://example.invalid/v1")
     def test_real_sdk_processes_sse_without_paid_calls(self):
         requests = []
 

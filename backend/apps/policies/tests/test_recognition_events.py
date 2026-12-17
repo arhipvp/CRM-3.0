@@ -1,6 +1,7 @@
 from datetime import timedelta
 from threading import Event
 from unittest.mock import patch
+from uuid import uuid4
 
 from apps.clients.models import Client
 from apps.common.tests.auth_utils import AuthenticatedAPITestCase
@@ -75,19 +76,20 @@ class RecognitionEventTests(AuthenticatedAPITestCase):
             save.assert_called_once_with("response_delta", {"text": "ответ"})
 
     def test_sensitive_protocol_fields_excluded(self):
+        marker = uuid4().hex
         self.emit(
             "request",
             {
-                "api_key": "secret",
-                "headers": {"Authorization": "secret"},
+                "api_key": marker,
+                "headers": {"Authorization": marker},
                 "messages": [
-                    {"text": "Фамилия", "reasoning_content": "secret"},
-                    {"image_url": {"url": "data:image/jpeg;base64,secret"}},
+                    {"text": "Фамилия", "reasoning_content": marker},
+                    {"image_url": {"url": f"data:image/jpeg;base64,{marker}"}},
                 ],
             },
         )
         response = self.client.get(self.url)
-        self.assertNotContains(response, "secret")
+        self.assertNotContains(response, marker)
         self.assertContains(response, "Фамилия")
 
     def test_denies_non_author_even_admin_and_revoked_access(self):

@@ -1,6 +1,7 @@
 import subprocess
 from datetime import timedelta
 from unittest.mock import patch
+from uuid import uuid4
 
 from apps.clients.models import Client
 from apps.common.tests.auth_utils import AuthenticatedAPITestCase
@@ -209,7 +210,7 @@ class RecognitionJobTests(AuthenticatedAPITestCase):
         self.assertIsNotNone(expired.deleted_at)
         self.assertEqual(self.detail(other).data["result"], other.result)
 
-    @override_settings(AI_API_KEY="test", POLICY_RECOGNITION_MODEL="test-model")
+    @override_settings(AI_API_KEY=uuid4().hex, POLICY_RECOGNITION_MODEL="test-model")
     def test_stream_disconnect_restores_draft_and_replayable_journal(self):
         job = self.claim()
         Deal.objects.filter(pk=self.deal.pk).update(drive_folder_id="folder")
