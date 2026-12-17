@@ -376,6 +376,25 @@ export async function fetchPolicyRecognitionJob(jobId: string, signal: AbortSign
   return mapRecognitionJob(job);
 }
 
+export interface PolicyRecognitionEvent {
+  id: number;
+  kind: string;
+  created_at: string;
+  data: Record<string, unknown>;
+}
+
+export function fetchPolicyRecognitionEvents(jobId: string, after: number, signal: AbortSignal) {
+  return request<{
+    events: PolicyRecognitionEvent[];
+    next_after: number;
+    has_more: boolean;
+    status: PolicyRecognitionJob['status'];
+  }>(`/external-jobs/${encodeURIComponent(jobId)}/events/?after=${after}`, {
+    signal,
+    cache: 'no-store',
+  });
+}
+
 export async function fetchVehicleBrands(): Promise<string[]> {
   const payload = await request('/policies/vehicle-brands/');
   return unwrapList<string>(payload);

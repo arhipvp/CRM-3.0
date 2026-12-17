@@ -131,6 +131,56 @@ class ExternalJobDetailView(APIView):
         return Response(serialize_external_job(job))
 
 
+class ExternalJobEventsView(APIView):
+    permission_classes = [IsAuthenticated]
+    page_size = 100
+
+    def get(self, request, job_id):
+        from apps.policies.services.recognition_jobs import can_read_recognition
+
+        job = (
+            ExternalJob.objects.filter(
+                pk=job_id,
+                kind=ExternalJob.Kind.POLICY_RECOGNITION,
+                created_by=request.user,
+            )
+            .defer("result")
+            .first()
+        )
+        if job is None or not can_read_recognition(job, request.user):
+            return Response(
+                {"detail": "Задание не найдено."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        cursor = request.query_params.get("after", "0")
+        if (
+            len(cursor) > 19
+            or not cursor.isascii()
+            or not cursor.isdecimal()
+            or int(cursor) > 2**63 - 1
+        ):
+            return Response(
+                {"detail": "Некорректный параметр after."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        after = int(cursor)
+        rows = list(
+            job.recognition_events.filter(id__gt=after)
+            .order_by("id")
+            .values("id", "kind", "created_at", "data")[: self.page_size + 1]
+        )
+        events = rows[: self.page_size]
+        return Response(
+            {
+                "events": events,
+                "next_after": events[-1]["id"] if events else after,
+                "has_more": len(rows) > self.page_size,
+                "status": job.status,
+            },
+            headers={"Cache-Control": "private, no-store"},
+        )
+
+
 class KnowledgeNotebooksView(APIView):
     permission_classes = [IsAuthenticated]
 

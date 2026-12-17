@@ -29,6 +29,7 @@ function ElapsedTime({ since }: { since: number }) {
 export function PolicyRecognitionStatus({ progress }: { progress?: RecognitionProgress }) {
   if (!progress) return null;
   const { stage, since, requiresReview, reviewReason, openDraft } = progress;
+  const pending = stage !== 'failed' && stage !== 'completed';
   const ready = stage === 'completed';
   return (
     <div
@@ -38,21 +39,21 @@ export function PolicyRecognitionStatus({ progress }: { progress?: RecognitionPr
           : 'border-sky-200 bg-sky-50 text-sky-900'
       }`}
     >
-      {!ready && <span className="ui-loading-spinner-sm" aria-hidden="true" />}
+      {pending && <span className="ui-loading-spinner-sm" aria-hidden="true" />}
       <span role="status">
         {requiresReview ? 'Черновик требует ручной проверки' : stages[stage]}
       </span>
       {requiresReview && reviewReason && (
         <span className="font-normal">
           {reviewReason === 'timeout'
-            ? 'Истекло время самопроверки.'
-            : 'Во время самопроверки сервис ИИ был недоступен.'}
+            ? 'Истекло время ожидания ответа ИИ.'
+            : 'Не удалось получить подтверждение от ИИ.'}
         </span>
       )}
-      {!ready && Number.isFinite(since) && <ElapsedTime since={since} />}
+      {pending && Number.isFinite(since) && <ElapsedTime since={since} />}
       {openDraft && (
         <Button type="button" onClick={openDraft} size="sm" variant="secondary">
-          Открыть черновик
+          {ready ? 'Открыть черновик' : 'Открыть журнал'}
         </Button>
       )}
     </div>

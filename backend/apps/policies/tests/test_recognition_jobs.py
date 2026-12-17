@@ -9,7 +9,7 @@ from apps.documents.external_jobs import process_next_external_job
 from apps.documents.management.commands.run_policy_recognition_worker import run_one
 from apps.documents.models import ExternalJob
 from apps.policies.services import recognition_jobs as jobs
-from apps.policies.tests.test_recognition_fallback import answer
+from apps.policies.tests.test_recognition_fallback import answer, chunk
 from django.contrib.auth.models import User
 from django.test import override_settings
 from django.utils import timezone
@@ -71,8 +71,9 @@ class RecognitionJobTests(AuthenticatedAPITestCase):
         verified = {**self.draft, "verification": {"status": "verified"}}
         observed = []
 
-        def recognize(deal, file_ids, *, deadline, on_stage, on_draft):
+        def recognize(deal, file_ids, *, deadline, on_stage, on_draft, on_event):
             on_stage("extracting")
+            on_event("response_delta", {"text": "Полис"})
             observed.append(self.detail(job).data)
             on_draft(self.draft)
             on_stage("verifying")
@@ -86,6 +87,13 @@ class RecognitionJobTests(AuthenticatedAPITestCase):
         done = self.detail(job)
         self.assertEqual(done.data["stage"], "completed")
         self.assertEqual(done.data["result"], verified)
+        events = list(job.recognition_events.order_by("id"))
+        self.assertEqual(
+            [event.kind for event in events],
+            ["stage", "stage", "stage", "response_delta", "stage", "result"],
+        )
+        self.assertEqual(events[3].data["text"], "Полис")
+        self.assertEqual(events[-1].data, verified)
         self.assertIn("no-store", done.headers["Cache-Control"])
         self.assertEqual(self.api_client.get(self.latest).data["result"], verified)
 
@@ -195,10 +203,48 @@ class RecognitionJobTests(AuthenticatedAPITestCase):
         self.assertEqual(self.detail(job).status_code, 404)
         jobs.maintain_recognitions()
         expired = ExternalJob.objects.with_deleted().get(pk=job.pk)
+        self.assertFalse(job.recognition_events.exists())
         self.assertIsNone(expired.result)
         self.assertEqual(expired.payload, {})
         self.assertIsNotNone(expired.deleted_at)
         self.assertEqual(self.detail(other).data["result"], other.result)
+
+    @override_settings(AI_API_KEY="test", POLICY_RECOGNITION_MODEL="test-model")
+    def test_stream_disconnect_restores_draft_and_replayable_journal(self):
+        job = self.claim()
+        Deal.objects.filter(pk=self.deal.pk).update(drive_folder_id="folder")
+        service = "apps.policies.services.recognition"
+
+        def broken():
+            yield chunk(answer()[:30])
+            yield chunk(answer()[30:])
+            raise ConnectionError("internal detail")
+
+        with (
+            patch(
+                f"{service}.build_drive_file_tree_map",
+                return_value={"a": {"name": "a.docx"}},
+            ),
+            patch(f"{service}.download_drive_file", return_value=b"data"),
+            patch(f"{service}.extract_text_from_bytes", return_value="Полис DEMO-1"),
+            patch("apps.policies.ai_service.openai.OpenAI") as sdk,
+        ):
+            create = sdk.return_value.chat.completions.create
+            create.return_value = broken()
+            jobs.execute_recognition(job.pk)
+        create.assert_called_once()
+        job.refresh_from_db()
+        self.assertEqual(job.status, "succeeded")
+        self.assertEqual(job.result["verification"]["status"], "unverified")
+        response = self.api_client.get(f"/api/v1/external-jobs/{job.pk}/events/")
+        self.assertNotContains(response, "internal detail")
+        self.assertNotContains(response, "PRIVATE")
+        events = response.json()["events"]
+        self.assertEqual(
+            "".join(e["data"]["text"] for e in events if e["kind"] == "response_delta"),
+            answer(),
+        )
+        self.assertEqual(events[-1]["data"], job.result)
 
     def test_two_pass_request_can_take_longer_than_five_minutes(self):
         job = self.claim()
@@ -225,6 +271,12 @@ class RecognitionJobTests(AuthenticatedAPITestCase):
             clock.monotonic.return_value = 10
             jobs.execute_recognition(job.pk)
         self.assertEqual(stages, ["extracting", "verifying"])
+        messages = [
+            event.data["message"]
+            for event in job.recognition_events.filter(kind="processing")
+        ]
+        self.assertIn("Режим распознавания — текст", messages)
+        self.assertIn("Файл «a.docx» обработан", messages)
         response = self.detail(job).data
         self.assertEqual(response["status"], "succeeded")
         self.assertEqual(response["result"]["verification"], {"status": "verified"})

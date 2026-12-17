@@ -7,7 +7,8 @@ from datetime import timedelta
 from apps.common.drive import DriveError
 from apps.deals.models import Deal
 from apps.documents.external_jobs import create_external_job
-from apps.documents.models import ExternalJob
+from apps.documents.models import ExternalJob, PolicyRecognitionEvent
+from apps.documents.recognition_events import RecognitionEventWriter
 from django.conf import settings
 from django.db import transaction
 from django.db.models import Case, Q, Value, When
@@ -75,11 +76,15 @@ def enqueue_recognition(user, deal, file_ids):
         if set(current.payload["file_ids"]) == set(file_ids):
             return current
         return None
-    return create_external_job(
+    job = create_external_job(
         kind=KIND,
         user=user,
         payload={"deal_id": str(deal.pk), "file_ids": list(dict.fromkeys(file_ids))},
     )
+    RecognitionEventWriter(job.pk)(
+        "stage", {"stage": "queued", "files": len(job.payload["file_ids"])}
+    )
+    return job
 
 
 def _finish(jobs, *, result=None, error=""):
@@ -122,6 +127,9 @@ def maintain_recognitions():
     _expire_overdue(_jobs())
     # Soft deletion alone would leave personal data in the result column.
     now = timezone.now()
+    PolicyRecognitionEvent.objects.filter(
+        job__finished_at__lte=now - RETENTION
+    ).delete()
     _jobs().filter(finished_at__lte=now - RETENTION).update(
         result=None, payload={}, error="", deleted_at=now, updated_at=now
     )
@@ -179,6 +187,7 @@ def execute_recognition(job_id):
     ):
         return
     deadline = time.monotonic() + remaining_seconds(job)
+    events = RecognitionEventWriter(job.pk)
 
     def report_stage(stage):
         job.payload["stage"] = stage
@@ -186,6 +195,7 @@ def execute_recognition(job_id):
             payload=job.payload, updated_at=timezone.now()
         ):
             raise TimeoutError
+        events("stage", {"stage": stage})
         logger.info("Policy recognition job=%s stage=%s", job.pk, stage)
 
     def store_draft(draft):
@@ -198,16 +208,28 @@ def execute_recognition(job_id):
             return
         if time.monotonic() >= deadline:
             raise TimeoutError
-        result = recognize_policy_files(
-            deal,
-            job.payload["file_ids"],
-            deadline=deadline,
-            on_stage=report_stage,
-            on_draft=store_draft,
+        events(
+            "stage",
+            {
+                "stage": "preparing",
+                "budget_seconds": settings.POLICY_RECOGNITION_BUDGET_SECONDS,
+            },
         )
+        try:
+            result = recognize_policy_files(
+                deal,
+                job.payload["file_ids"],
+                deadline=deadline,
+                on_stage=report_stage,
+                on_draft=store_draft,
+                on_event=events,
+            )
+        finally:
+            events.flush()
         if time.monotonic() >= deadline:
             finish_timeout(running)
         else:
+            events("result", result)
             _finish(running, result=result)
     except TimeoutError:
         finish_timeout(running)

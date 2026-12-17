@@ -26,6 +26,7 @@ interface Recognition {
   since: number;
   jobId?: string;
   result?: PolicyRecognitionPayload;
+  error?: string;
 }
 
 export interface RecognitionProgress {
@@ -36,7 +37,7 @@ export interface RecognitionProgress {
   openDraft?: () => void;
 }
 
-type Completion = (result: PolicyRecognitionPayload, context?: PolicyRecognitionContext) => void;
+type Completion = (result: PolicyRecognitionPayload, context: PolicyRecognitionContext) => void;
 
 export function usePolicyRecognition(
   dealId: string | undefined,
@@ -46,6 +47,7 @@ export function usePolicyRecognition(
   const [recognition, setRecognition] = useState<Recognition>();
   const [message, setMessage] = useState<string | null>(null);
   const active = useRef<AbortController | null>(null);
+  const observed = useRef<AbortSignal | null>(null);
   const busy = useRef(false);
   const timer = useRef<number | undefined>(undefined);
   const savedKey = `policy-recognition-saved:${userId}:${dealId}`;
@@ -72,24 +74,45 @@ export function usePolicyRecognition(
     [savedKey],
   );
 
-  const openDraft = useCallback(
-    (result: PolicyRecognitionPayload, jobId: string) => {
-      completion.current(result, {
+  // Only a user action can open a modal. Later snapshots update that session in place.
+  const publish = useCallback(
+    (state: Recognition, open = false) => {
+      const session = active.current?.signal;
+      if (!session || session.aborted) return;
+      if (open) observed.current = session;
+      if (session !== observed.current) return;
+      const { result, jobId, ...progress } = state;
+      completion.current(result ?? { results: [] }, {
+        ...progress,
+        session,
+        open,
         jobId,
-        requiresReview: result.verification?.status === 'unverified',
-        onSaved: () => markSaved(jobId),
+        requiresReview: result?.verification?.status === 'unverified',
+        onSaved: () => (jobId ? markSaved(jobId) : setRecognition(undefined)),
       });
     },
     [markSaved],
   );
 
+  const update = useCallback(
+    (state: Recognition, open = false) => {
+      setRecognition(state);
+      publish(state, open);
+    },
+    [publish],
+  );
+
+  const fail = useCallback(
+    (state: Recognition, error: string) => {
+      busy.current = false;
+      setMessage(error);
+      update({ ...state, stage: 'failed', error });
+    },
+    [update],
+  );
+
   const follow = useCallback(
-    async function followJob(
-      signal: AbortSignal,
-      job: PolicyRecognitionJob,
-      autoOpen = false,
-      retries = 0,
-    ) {
+    async function followJob(signal: AbortSignal, job: PolicyRecognitionJob, retries = 0) {
       if (signal.aborted) return;
       const state = {
         since: Date.parse(job.created_at),
@@ -98,43 +121,51 @@ export function usePolicyRecognition(
       };
       busy.current = job.status === 'queued' || job.status === 'running';
       if (busy.current) {
-        setRecognition(state);
-        timer.current = window.setTimeout(async () => {
-          try {
-            const next = await fetchPolicyRecognitionJob(job.id, signal);
-            await followJob(signal, next, autoOpen);
-          } catch (error) {
-            if (signal.aborted) return;
-            if (isTemporaryError(error) && retries < MAX_READ_RETRIES) {
-              await followJob(signal, job, autoOpen, retries + 1);
-              return;
+        update(state);
+        timer.current = window.setTimeout(
+          async () => {
+            try {
+              const next = await fetchPolicyRecognitionJob(job.id, signal);
+              await followJob(signal, next);
+            } catch (error) {
+              if (signal.aborted) return;
+              // The worker can still be processing a paid request while the browser is offline.
+              // Keep the form locked until we know the actual outcome.
+              if (isTemporaryError(error)) {
+                await followJob(signal, job, retries + 1);
+                return;
+              }
+              fail(
+                state,
+                formatErrorMessage(error, 'Не удалось проверить статус. Откройте сделку повторно.'),
+              );
             }
-            busy.current = false;
-            setRecognition(undefined);
-            setMessage(
-              formatErrorMessage(error, 'Не удалось проверить статус. Откройте сделку повторно.'),
-            );
-          }
-        }, POLL_INTERVAL);
-        return;
-      }
-      if (job.status === 'failed' || !job.result) {
-        setRecognition(undefined);
-        setMessage(job.error || 'Не удалось распознать полис.');
+          },
+          retries > MAX_READ_RETRIES ? 10000 : POLL_INTERVAL,
+        );
         return;
       }
       try {
-        if (localStorage.getItem(savedKey) === job.id) {
+        if (localStorage.getItem(savedKey) === job.id && observed.current !== signal) {
           setRecognition(undefined);
           return;
         }
       } catch {
         // A failure to access storage must not block opening the draft.
       }
-      setRecognition({ ...state, result: job.result });
-      if (autoOpen) openDraft(job.result, job.id);
+      if (job.status === 'failed' || !job.result) {
+        fail(state, job.error || 'Не удалось распознать полис.');
+        return;
+      }
+      update({
+        ...state,
+        stage: job.result.results.some((item) => item.status === 'parsed' && item.data)
+          ? 'completed'
+          : 'failed',
+        result: job.result,
+      });
     },
-    [openDraft, savedKey],
+    [fail, update, savedKey],
   );
 
   useEffect(() => {
@@ -173,18 +204,23 @@ export function usePolicyRecognition(
       setMessage(null);
       const since = Date.now();
       try {
-        if (typeof source === 'function') setRecognition({ stage: 'uploading', since });
+        update({ stage: typeof source === 'function' ? 'uploading' : 'queued', since }, true);
         const fileIds = typeof source === 'function' ? await source(signal) : source;
         if (signal.aborted) return;
-        setRecognition({ stage: 'queued', since });
+        if (typeof source === 'function') update({ stage: 'queued', since });
         const response = await recognizeDealPolicies(dealId, fileIds);
         if (signal.aborted) return;
         if ('results' in response) {
           busy.current = false;
-          setRecognition({ stage: 'completed', since, result: response });
-          completion.current(response);
+          update({
+            stage: response.results.some((item) => item.status === 'parsed' && item.data)
+              ? 'completed'
+              : 'failed',
+            since,
+            result: response,
+          });
         } else {
-          await follow(signal, response, true);
+          await follow(signal, response);
         }
       } catch (error) {
         if (signal.aborted) return;
@@ -192,37 +228,38 @@ export function usePolicyRecognition(
           const job = await fetchLatestPolicyRecognition(dealId, signal).catch(() => null);
           if (signal.aborted) return;
           if (job) {
-            setMessage('Другие файлы уже обрабатываются. Новое распознавание не запущено.');
+            fail(
+              { stage: 'failed', since },
+              'Другие файлы уже обрабатываются. Новое распознавание не запущено.',
+            );
+            // Never replace a manual form with a draft from a different set of documents.
+            observed.current = null;
             await follow(signal, job);
             return;
           }
         }
-        busy.current = false;
-        setRecognition(undefined);
-        setMessage(formatErrorMessage(error, 'Не удалось загрузить и распознать документы.'));
+        fail(
+          { stage: 'failed', since },
+          formatErrorMessage(error, 'Не удалось загрузить и распознать документы.'),
+        );
       }
     },
-    [dealId, follow, stop],
+    [dealId, follow, stop, update, fail],
   );
 
   const results = recognition?.result?.results ?? [];
-  const canOpen = results.some((result) => result.status === 'parsed' && result.data);
-  const progress: RecognitionProgress | undefined =
-    recognition && (!recognition.result || canOpen)
-      ? {
-          stage: recognition.stage,
-          since: recognition.since,
-          requiresReview: recognition.result?.verification?.status === 'unverified',
-          reviewReason: recognition.result?.verification?.reason,
-          openDraft:
-            recognition.jobId && canOpen
-              ? () => openDraft(recognition.result!, recognition.jobId!)
-              : undefined,
-        }
-      : undefined;
+  const progress: RecognitionProgress | undefined = recognition
+    ? {
+        stage: recognition.stage,
+        since: recognition.since,
+        requiresReview: recognition.result?.verification?.status === 'unverified',
+        reviewReason: recognition.result?.verification?.reason,
+        openDraft: () => publish(recognition, true),
+      }
+    : undefined;
   return {
     progress,
-    isRecognizing: Boolean(recognition && !recognition.result),
+    isRecognizing: Boolean(recognition && recognition.stage !== 'failed' && !recognition.result),
     results,
     message,
     setMessage,

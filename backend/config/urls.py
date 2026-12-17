@@ -18,6 +18,7 @@ Including another URLconf
 from apps.documents.views import (
     DocumentRecognitionView,
     ExternalJobDetailView,
+    ExternalJobEventsView,
     KnowledgeAskView,
 )
 from apps.finances.views import FinanceSummaryView
@@ -113,6 +114,11 @@ urlpatterns = [
         name="document-recognize",
     ),
     path("api/v1/knowledge/ask/", KnowledgeAskView.as_view(), name="knowledge-ask"),
+    path(
+        "api/v1/external-jobs/<uuid:job_id>/events/",
+        ExternalJobEventsView.as_view(),
+        name="external-job-events",
+    ),
     path(
         "api/v1/external-jobs/<uuid:job_id>/",
         ExternalJobDetailView.as_view(),

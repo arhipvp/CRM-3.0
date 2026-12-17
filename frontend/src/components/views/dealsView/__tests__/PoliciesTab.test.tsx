@@ -436,7 +436,7 @@ describe('PoliciesTab', () => {
       },
     });
     expect(screen.getByText('Черновик требует ручной проверки')).toBeVisible();
-    expect(screen.getByText('Истекло время самопроверки.')).toBeVisible();
+    expect(screen.getByText('Истекло время ожидания ответа ИИ.')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Открыть черновик' }));
     expect(openDraft).toHaveBeenCalledOnce();
   });

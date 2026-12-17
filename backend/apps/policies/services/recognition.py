@@ -25,6 +25,8 @@ from ..ai_service import (
 
 logger = logging.getLogger(__name__)
 
+EventCallback = Callable[[str, dict], None]
+
 
 class PolicyRecognitionFolderMissing(Exception):
     pass
@@ -37,7 +39,10 @@ def recognize_policy_files(
     deadline: float | None = None,
     on_stage: Callable[[str], None] | None = None,
     on_draft: Callable[[dict], None] | None = None,
+    on_event: EventCallback | None = None,
 ) -> dict:
+    if on_event:
+        on_event("processing", {"message": "Поиск документов в папке сделки"})
     folder_id = deal.drive_folder_id
     if not folder_id:
         try:
@@ -100,6 +105,8 @@ def recognize_policy_files(
             )
             continue
 
+        if on_event:
+            on_event("processing", {"message": f"Загрузка файла «{file_info['name']}»"})
         try:
             content = download_drive_file(file_id)
         except DriveError as exc:
@@ -147,7 +154,14 @@ def recognize_policy_files(
         extracted_text = ""
         if not is_policy_image_filename(file_info["name"]):
             try:
-                extracted_text = extract_text_from_bytes(content, file_info["name"])
+                options = (
+                    {"on_event": on_event}
+                    if on_event and is_pdf_filename(file_info["name"])
+                    else {}
+                )
+                extracted_text = extract_text_from_bytes(
+                    content, file_info["name"], **options
+                )
             except PolicyRecognitionError as exc:
                 if not (
                     policy_vision_fallback_enabled()
@@ -164,6 +178,15 @@ def recognize_policy_files(
                     )
                     continue
 
+        if on_event:
+            on_event(
+                "processing",
+                {
+                    "message": f"Файл «{file_info['name']}» обработан",
+                    "bytes": len(content),
+                    "characters": len(extracted_text),
+                },
+            )
         downloaded_files.append(
             {
                 "id": file_id,
@@ -173,6 +196,12 @@ def recognize_policy_files(
             }
         )
 
+    if on_event:
+        for failure in results:
+            on_event(
+                "warning",
+                {"message": failure["message"], "file": failure.get("fileName")},
+            )
     if downloaded_files:
         return _recognition_payload(
             results,
@@ -183,6 +212,7 @@ def recognize_policy_files(
             deadline=deadline,
             on_stage=on_stage,
             on_draft=on_draft,
+            on_event=on_event,
         )
 
     return {"results": results}
@@ -198,6 +228,7 @@ def _recognition_payload(
     deadline: float | None,
     on_stage: Callable[[str], None] | None,
     on_draft: Callable[[dict], None] | None,
+    on_event: EventCallback | None = None,
 ) -> dict:
     combined_text = "\n\n".join(
         f"Файл {file_data['name']}:\n{file_data['text']}"
@@ -215,18 +246,26 @@ def _recognition_payload(
     has_text = any(
         str(file_data.get("text") or "").strip() for file_data in downloaded_files
     )
-    log_ai_diagnostic(
-        "policy.batch_mode_selected",
-        files=downloaded_files,
-        combined_text=combined_text,
-        can_use_vision=policy_vision_fallback_enabled() and needs_vision,
-        text_is_poor=needs_vision,
-        mode=(
-            "mixed"
+    if on_event:
+        mode = (
+            "текст и изображения"
             if needs_vision and has_text
-            else "vision" if needs_vision else "text"
-        ),
-    )
+            else "изображения" if needs_vision else "текст"
+        )
+        on_event("processing", {"message": f"Режим распознавания — {mode}"})
+    if deadline is None:
+        log_ai_diagnostic(
+            "policy.batch_mode_selected",
+            files=downloaded_files,
+            combined_text=combined_text,
+            can_use_vision=policy_vision_fallback_enabled() and needs_vision,
+            text_is_poor=needs_vision,
+            mode=(
+                "mixed"
+                if needs_vision and has_text
+                else "vision" if needs_vision else "text"
+            ),
+        )
     draft_payload: dict | None = None
 
     def save_draft(draft: dict) -> None:
@@ -253,7 +292,9 @@ def _recognition_payload(
         "extra_banks": bank_names,
     }
     if deadline is not None:
-        options["run"] = PolicyRecognitionRun(deadline, on_stage, save_draft)
+        options["run"] = PolicyRecognitionRun(
+            deadline, on_stage, save_draft, on_event=on_event
+        )
 
     try:
         if needs_vision:
@@ -265,6 +306,8 @@ def _recognition_payload(
         else:
             data, _ = recognize_policy_from_text(str(combined_text), **options)
     except PolicyRecognitionError as exc:
+        if on_event:
+            on_event("warning", {"message": str(exc), "code": exc.code})
         reason = _fallback_reason(exc)
         if draft_payload is not None and reason:
             return {
@@ -295,6 +338,7 @@ def _fallback_reason(error: PolicyRecognitionError) -> str | None:
     # 502 также является значением по умолчанию для локальных ошибок.
     if error.code in {
         "ai_provider_unavailable",
+        "ai_invalid_response",
         "ai_rate_limited",
     } or error.status_code in {429, 500, 503}:
         return "unavailable"

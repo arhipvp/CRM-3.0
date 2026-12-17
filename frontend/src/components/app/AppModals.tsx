@@ -17,6 +17,7 @@ import type {
 } from '../../types';
 import type { ModalType } from './types';
 import type { PolicyFormValues } from '../forms/addPolicy/types';
+import { PolicyRecognitionLayout } from '../forms/PolicyRecognitionLayout';
 import { FormModal } from '../common/modal/FormModal';
 import { buildPolicyFormValues } from './policyFormValues';
 
@@ -50,7 +51,7 @@ const ModalLoadingFallback = () => <div className="py-8 text-sm text-slate-500">
 
 interface PolicyPrefill {
   recognition?: PolicyRecognitionContext;
-  values: PolicyFormValues;
+  values?: PolicyFormValues;
   insuranceCompanyName?: string;
   insuranceTypeName?: string;
   mortgageBankName?: string;
@@ -288,44 +289,54 @@ export const AppModals: React.FC<AppModalsProps> = ({
             size="xl"
             zIndex={APP_OVERLAY_MODAL_Z_INDEX}
             closeOnOverlayClick={false}
-            panelClassName="flex max-h-[92vh] flex-col overflow-hidden"
+            panelClassName={
+              policyPrefill?.recognition
+                ? 'h-[92dvh] max-w-[90rem]!'
+                : 'flex max-h-[92vh] flex-col overflow-hidden'
+            }
             bodyClassName="min-h-0 flex-1 overflow-hidden p-0"
             bodyScrollable={false}
           >
-            {isPolicyClientLoading ? (
-              <div className="p-6 text-sm text-slate-500" role="status">
-                Загрузка клиента сделки...
-              </div>
-            ) : policyClientError ? (
-              <div className="space-y-3 p-6">
-                <p role="alert" className="text-sm text-rose-600">
-                  {policyClientError}
-                </p>
-                <button type="button" className="btn btn-secondary" onClick={retryPolicyClientLoad}>
-                  Повторить загрузку
-                </button>
-              </div>
-            ) : (
-              <AddPolicyForm
-                key={policyPrefill?.recognition?.jobId}
-                requiresManualReview={policyPrefill?.recognition?.requiresReview}
-                salesChannels={salesChannels}
-                initialValues={policyPrefill?.values}
-                isEditing={false}
-                initialInsuranceCompanyName={policyPrefill?.insuranceCompanyName}
-                initialInsuranceTypeName={policyPrefill?.insuranceTypeName}
-                initialMortgageBankName={policyPrefill?.mortgageBankName}
-                defaultCounterparty={policyDefaultCounterparty}
-                executorName={policyDealExecutorName}
-                clients={clients}
-                onRequestAddClient={() => openClientModal()}
-                onDirtyChange={setIsAddPolicyDirty}
-                onSubmit={(values) => handleAddPolicy(policyDealId, values)}
-                onCancel={() => {
-                  void requestClosePolicyModal();
-                }}
-              />
-            )}
+            <PolicyRecognitionLayout context={policyPrefill?.recognition}>
+              {isPolicyClientLoading ? (
+                <div className="p-6 text-sm text-slate-500" role="status">
+                  Загрузка клиента сделки...
+                </div>
+              ) : policyClientError ? (
+                <div className="space-y-3 p-6">
+                  <p role="alert" className="text-sm text-rose-600">
+                    {policyClientError}
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={retryPolicyClientLoad}
+                  >
+                    Повторить загрузку
+                  </button>
+                </div>
+              ) : (
+                <AddPolicyForm
+                  key={policyPrefill?.recognition?.stage === 'completed' ? 'prefilled' : 'pending'}
+                  requiresManualReview={policyPrefill?.recognition?.requiresReview}
+                  salesChannels={salesChannels}
+                  initialValues={policyPrefill?.values}
+                  isEditing={false}
+                  initialInsuranceCompanyName={policyPrefill?.insuranceCompanyName}
+                  initialInsuranceTypeName={policyPrefill?.insuranceTypeName}
+                  initialMortgageBankName={policyPrefill?.mortgageBankName}
+                  defaultCounterparty={policyDefaultCounterparty}
+                  executorName={policyDealExecutorName}
+                  clients={clients}
+                  onRequestAddClient={() => openClientModal()}
+                  onDirtyChange={setIsAddPolicyDirty}
+                  onSubmit={(values) => handleAddPolicy(policyDealId, values)}
+                  onCancel={() => {
+                    void requestClosePolicyModal();
+                  }}
+                />
+              )}
+            </PolicyRecognitionLayout>
           </FormModal>
         )}
 

@@ -1,8 +1,11 @@
 import json
 from io import BytesIO
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import httpx
+import openai
 from apps.policies.ai_service import PolicyRecognitionError
 from apps.policies.services.recognition import (
     _recognition_payload,
@@ -10,6 +13,13 @@ from apps.policies.services.recognition import (
 )
 from django.test import SimpleTestCase, TestCase, override_settings
 from PIL import Image
+
+
+def chunk(text="", finish=None, **extra):
+    delta = SimpleNamespace(content=text, reasoning_content="PRIVATE")
+    return SimpleNamespace(
+        choices=[SimpleNamespace(delta=delta, finish_reason=finish)], **extra
+    )
 
 
 def answer(*, number="DEMO-1", start="2026-03-01", amount=1320, vin="", contractor=""):
@@ -76,8 +86,8 @@ class RecognitionFallbackTests(SimpleTestCase):
     def test_slow_extraction_leaves_less_time_for_verification(self, sdk, _config):
         def respond(**kwargs):
             self.now += 350 if self.now == 100 else 20
-            message = SimpleNamespace(content=answer(number=str(self.now)))
-            return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+            self.assertTrue(kwargs["stream"])
+            return (part for part in [chunk(answer(number=str(self.now)), "stop")])
 
         sdk.return_value.chat.completions.create.side_effect = respond
         result = self.recognize()
@@ -102,6 +112,170 @@ class RecognitionFallbackTests(SimpleTestCase):
         sdk.assert_not_called()
         self.assertEqual(result["results"][1]["error"]["code"], "ai_timeout")
         self.assertNotIn("verification", result)
+
+    def stream(self, *streams, files=None):
+        self.journal = []
+        with patch(
+            "apps.policies.ai_service._resolve_ai_client_config",
+            return_value=("key", "url", "model"),
+        ), patch("apps.policies.ai_service.openai.OpenAI") as sdk:
+            create = sdk.return_value.chat.completions.create
+            create.side_effect = streams
+            result = _recognition_payload(
+                [],
+                files or self.files,
+                company_names=[],
+                type_names=[],
+                bank_names=[],
+                deadline=700,
+                on_draft=self.drafts.append,
+                on_stage=self.events.append,
+                on_event=lambda kind, data: self.journal.append((kind, data)),
+            )
+            self.assertEqual(create.call_count, len(streams))
+            return result
+
+    @override_settings(AI_API_KEY="test", AI_BASE_URL="https://example.invalid/v1")
+    def test_real_sdk_processes_sse_without_paid_calls(self):
+        requests = []
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            tokens = [answer()[:23], answer()[23:]]
+            events = []
+            for index, token in enumerate(tokens):
+                event = {
+                    "id": "local",
+                    "created": 123,
+                    "object": "chat.completion.chunk",
+                    "model": "test",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"content": token},
+                            "finish_reason": "stop" if index else None,
+                        }
+                    ],
+                }
+                events.append("data: " + json.dumps(event, ensure_ascii=False) + "\n\n")
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/event-stream"},
+                content="".join(events) + "data: [DONE]\n\n",
+            )
+
+        sdk = openai.OpenAI
+        with httpx.Client(transport=httpx.MockTransport(respond)) as http, patch(
+            "apps.policies.ai_service.openai.OpenAI",
+            side_effect=lambda **opts: sdk(http_client=http, **opts),
+        ):
+            result = self.recognize()
+        self.assertEqual(result["verification"]["status"], "verified")
+        self.assertEqual(len(requests), 2)
+        for request in requests:
+            self.assertTrue(request["stream"])
+            self.assertTrue(request["stream_options"]["include_usage"])
+
+    def test_stream_journal_has_text_usage_and_image_dimensions_only(self):
+        image = BytesIO()
+        Image.new("RGB", (80, 80)).save(image, format="PNG")
+        usage = SimpleNamespace(prompt_tokens=10, completion_tokens=20, total_tokens=30)
+
+        def response():
+            yield chunk(answer()[:25])
+            yield chunk(answer()[25:], "stop")
+            yield SimpleNamespace(choices=[], usage=usage)
+
+        result = self.stream(
+            response(),
+            response(),
+            files=[
+                {
+                    "id": "p",
+                    "name": "полис.png",
+                    "content": image.getvalue(),
+                    "text": "",
+                }
+            ],
+        )
+        self.assertEqual(result["verification"]["status"], "verified")
+        events = json.dumps(self.journal, ensure_ascii=False)
+        self.assertNotIn("base64", events)
+        self.assertNotIn("PRIVATE", events)
+        self.assertIn("80x80", events)
+        self.assertEqual(
+            "".join(d["text"] for k, d in self.journal if k == "response_delta"),
+            answer() * 2,
+        )
+        self.assertEqual(
+            [
+                d["usage"]["total_tokens"]
+                for k, d in self.journal
+                if k == "response_end"
+            ],
+            [30, 30],
+        )
+
+    def test_complete_draft_survives_disconnect(self):
+        def broken():
+            yield chunk(answer())
+            raise ConnectionError("PRIVATE")
+
+        result = self.stream(broken())
+        self.assertEqual(
+            result["verification"], {"status": "unverified", "reason": "unavailable"}
+        )
+        self.assertEqual(len(self.drafts), 1)
+        self.assertNotIn("PRIVATE", str(self.journal))
+
+    def test_partial_json_never_becomes_a_draft(self):
+        def broken():
+            yield chunk(answer()[:-1])
+
+        result = self.stream(broken())
+        self.assertFalse(self.drafts)
+        self.assertEqual(result["results"][0]["status"], "error")
+
+    @patch("apps.policies.recognition_stream.IDLE_SECONDS", 0.15)
+    def test_idle_socket_recovers_draft_without_waiting_for_eof(self):
+        release = Event()
+
+        def stalled():
+            yield chunk(answer())
+            release.wait(5)
+
+        try:
+            result = self.stream(stalled())
+            self.assertEqual(
+                result["verification"], {"status": "unverified", "reason": "timeout"}
+            )
+            self.assertEqual(len(self.drafts), 1)
+        finally:
+            release.set()
+
+    @patch("apps.policies.recognition_stream.USAGE_GRACE_SECONDS", 0.05)
+    def test_stop_does_not_wait_for_socket_close(self):
+        release = Event()
+
+        def response():
+            yield chunk(answer(), "stop")
+            release.wait(5)
+
+        try:
+            result = self.stream(response(), response())
+            self.assertEqual(result["verification"]["status"], "verified")
+        finally:
+            release.set()
+
+    def test_partial_verification_preserves_first_answer(self):
+        def response(done):
+            yield chunk(answer() if done else answer()[:70], "stop" if done else None)
+
+        result = self.stream(response(True), response(False))
+        self.assertEqual(
+            result["verification"], {"status": "unverified", "reason": "unavailable"}
+        )
+        self.assertEqual(self.events, ["extracting", "verifying"])
 
     @patch("apps.policies.ai_service._chat_request")
     def test_provider_error_body_not_persisted(self, chat):
@@ -174,12 +348,23 @@ class RecognitionFallbackTests(SimpleTestCase):
                 self.assertTrue(all(r["status"] == "error" for r in result["results"]))
 
     @patch("apps.policies.ai_service._chat")
-    def test_no_fallback_or_paid_retries_on_invalid_response_or_auth_error(self, chat):
+    def test_invalid_verification_only_keeps_the_validated_draft(self, chat):
+        for invalid in ("bad-json", "{}"):
+            with self.subTest(invalid=invalid):
+                chat.reset_mock()
+                chat.side_effect = [answer(), invalid]
+                result = self.recognize()
+                self.assertEqual(chat.call_count, 2)
+                self.assertEqual(result["verification"]["status"], "unverified")
+                self.assertEqual(result["results"], self.drafts[-1]["results"])
+
+    @patch("apps.policies.ai_service._chat")
+    def test_no_fallback_or_paid_retries_on_invalid_first_response_or_auth_error(
+        self, chat
+    ):
         for replies in (
             ["bad-json"],
             [PolicyRecognitionError("Таймаут", code="ai_timeout")],
-            [answer(), "bad-json"],
-            [answer(), "{}"],
             [answer(), PolicyRecognitionError("Ошибка авторизации", status_code=401)],
         ):
             with self.subTest(replies=replies):

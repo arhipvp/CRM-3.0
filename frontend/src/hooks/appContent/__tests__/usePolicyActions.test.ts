@@ -565,13 +565,48 @@ describe('usePolicyActions counterparty defaults', () => {
       ),
     );
     await waitFor(() => expect(result.current.policyClientError).toBe('Ошибка сети'));
-    expect(result.current.policyPrefill?.values.clientId).toBe('insured-1');
+    expect(result.current.policyPrefill?.values?.clientId).toBe('insured-1');
     act(() => result.current.retryPolicyClientLoad());
     await waitFor(() => expect(result.current.policyDefaultCounterparty).toBe('Иванов'));
     expect(result.current.policyClientError).toBeNull();
-    expect(result.current.policyPrefill?.values.number).toBe('RECOGNIZED');
-    expect(result.current.policyPrefill?.values.payments).toHaveLength(2);
+    expect(result.current.policyPrefill?.values?.number).toBe('RECOGNIZED');
+    expect(result.current.policyPrefill?.values?.payments).toHaveLength(2);
     expect(fetchClientById).toHaveBeenLastCalledWith('client-1', expect.any(Object));
+  });
+
+  it('updates only the explicitly opened recognition modal and never reopens it after close', async () => {
+    vi.mocked(fetchClientById).mockResolvedValue(dealClient);
+    const { result } = renderHook(() => usePolicyActions(createParams().params));
+    const session = new AbortController().signal;
+    const context = {
+      session,
+      since: Date.now(),
+      requiresReview: false,
+      onSaved: vi.fn(),
+      open: true,
+      stage: 'uploading' as const,
+    };
+    const open = () =>
+      result.current.handlePolicyDraftReady('deal-1', null, null, null, [], context);
+    const complete = () =>
+      result.current.handlePolicyDraftReady(
+        'deal-1',
+        { policy: { number: 'ABC' } },
+        null,
+        'file-1',
+        ['file-1'],
+        { ...context, jobId: 'job-1', stage: 'completed', open: false },
+      );
+    act(open);
+    expect(result.current.policyDealId).toBe('deal-1');
+    await waitFor(() => expect(result.current.isPolicyClientLoading).toBe(false));
+    act(complete);
+    expect(result.current.policyPrefill?.values?.number).toBe('ABC');
+    expect(fetchClientById).toHaveBeenCalledOnce();
+    act(() => result.current.closePolicyModal());
+    act(complete);
+    expect(result.current.policyDealId).toBeNull();
+    expect(result.current.policyPrefill).toBeNull();
   });
 
   it('ignores a late client response after closing the form', async () => {

@@ -274,7 +274,7 @@ export const AddPolicyForm: React.FC<AddPolicyFormProps> = (props) => {
       </div>
 
       <div
-        className="flex items-center justify-between gap-3 border-t border-slate-200 bg-white px-5 py-4"
+        className="flex items-center justify-between gap-3 border-t border-slate-200 bg-white px-5 py-4 [fieldset:disabled_&]:hidden"
         data-testid="policy-form-footer"
       >
         <Button type="button" onClick={onCancel} variant="secondary" disabled={isSubmitting}>

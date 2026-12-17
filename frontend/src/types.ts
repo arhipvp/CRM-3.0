@@ -219,14 +219,19 @@ export interface PolicyRecognitionJob {
 }
 
 export interface PolicyRecognitionContext {
-  jobId: string;
+  session: AbortSignal;
+  open: boolean;
+  jobId?: string;
+  stage: PolicyRecognitionJob['stage'] | 'uploading';
+  since: number;
+  error?: string;
   requiresReview: boolean;
   onSaved: () => void;
 }
 
 export type PolicyDraftReadyHandler = (
   dealId: string,
-  parsed: Record<string, unknown>,
+  parsed: Record<string, unknown> | null,
   fileName?: string | null,
   fileId?: string | null,
   parsedFileIds?: string[],

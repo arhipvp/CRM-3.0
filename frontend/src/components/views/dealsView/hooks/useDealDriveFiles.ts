@@ -512,22 +512,21 @@ export const useDealDriveFiles = ({
   } = usePolicyRecognition(
     selectedDeal?.deletedAt ? undefined : selectedDeal?.id,
     userId,
-    ({ results }: PolicyRecognitionPayload, context?: PolicyRecognitionContext) => {
+    ({ results }: PolicyRecognitionPayload, context: PolicyRecognitionContext) => {
       if (!selectedDeal) return;
-      setSelectedDriveFileIds([]);
       const failure = formatRecognitionFailure(results);
-      if (failure) addNotification(failure, 'error', 7000);
       const parsed = results.find((result) => result.status === 'parsed' && result.data);
-      if (parsed?.data && onPolicyDraftReady) {
-        onPolicyDraftReady(
-          selectedDeal.id,
-          parsed.data,
-          parsed.fileName ?? null,
-          parsed.fileId ?? null,
-          results.filter((item) => item.status === 'parsed').map((item) => item.fileId),
-          ...(context ? [context] : []),
-        );
-      }
+      onPolicyDraftReady?.(
+        selectedDeal.id,
+        parsed?.data ?? null,
+        parsed?.fileName ?? null,
+        parsed?.fileId ?? null,
+        results.filter((item) => item.status === 'parsed').map((item) => item.fileId),
+        failure && !parsed ? { ...context, error: failure } : context,
+      );
+      if (!results.length || context.open) return;
+      setSelectedDriveFileIds([]);
+      if (failure) addNotification(failure, 'error', 7000);
       void onRefreshPolicies?.().catch(() => {
         addNotification('Не удалось обновить список полисов.', 'error', 7000);
       });

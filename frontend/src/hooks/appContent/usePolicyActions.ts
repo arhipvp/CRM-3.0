@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 
 import {
@@ -76,9 +76,10 @@ export const usePolicyActions = ({
   notifyDealEventsChanged,
 }: UsePolicyActionsParams) => {
   const [policyDealId, setPolicyDealId] = useState<string | null>(null);
+  const activeRecognition = useRef<AbortSignal | null>(null);
   const [policyPrefill, setPolicyPrefill] = useState<{
     recognition?: PolicyRecognitionContext;
-    values: PolicyFormValues;
+    values?: PolicyFormValues;
     insuranceCompanyName?: string;
     insuranceTypeName?: string;
     mortgageBankName?: string;
@@ -129,6 +130,7 @@ export const usePolicyActions = ({
   }, [policyDealId, policyClientId, policyClientLoadAttempt]);
 
   const closePolicyModal = useCallback(() => {
+    activeRecognition.current = null;
     setPolicyDealId(null);
     setPolicyClientId(undefined);
     setPolicyPrefill(null);
@@ -137,6 +139,17 @@ export const usePolicyActions = ({
     setIsPolicyClientLoading(false);
     setPolicyClientError(null);
   }, []);
+
+  const recognitionSession = policyPrefill?.recognition?.session;
+  useEffect(() => {
+    if (!recognitionSession) return;
+    const onAbort = () => {
+      if (activeRecognition.current === recognitionSession) closePolicyModal();
+    };
+    if (recognitionSession.aborted) onAbort();
+    recognitionSession.addEventListener('abort', onAbort);
+    return () => recognitionSession.removeEventListener('abort', onAbort);
+  }, [closePolicyModal, recognitionSession]);
 
   const mergePolicyDraftResult = useCallback(
     ({ policy, payments: draftPayments }: PolicyDraftSaveResult) => {
@@ -179,13 +192,24 @@ export const usePolicyActions = ({
   const handlePolicyDraftReady = useCallback(
     (
       dealId: string,
-      parsed: Record<string, unknown>,
+      parsed: Record<string, unknown> | null,
       _fileName?: string | null,
       fileId?: string | null,
       parsedFileIds?: string[],
       recognition?: PolicyRecognitionContext,
     ) => {
+      if (recognition && !recognition.open && recognition.session !== activeRecognition.current)
+        return;
+      if (!recognition && !parsed) return;
+      if (!recognition || recognition.open) {
+        activeRecognition.current = recognition?.session ?? null;
+        setPolicyDealId(dealId);
+        setPolicyClientId(dealsById.get(dealId)?.clientId);
+        retryPolicyClientLoad();
+        setPolicySourceFileIds([]);
+      }
       if (!parsed) {
+        setPolicyPrefill({ recognition });
         return;
       }
       const draft = buildPolicyRecognitionDraft({
@@ -198,9 +222,6 @@ export const usePolicyActions = ({
       if (!draft) {
         return;
       }
-      setPolicyDealId(dealId);
-      setPolicyClientId(dealsById.get(dealId)?.clientId);
-      retryPolicyClientLoad();
       setPolicySourceFileIds(draft.sourceFileIds);
       setPolicyPrefill({
         recognition,
@@ -215,6 +236,7 @@ export const usePolicyActions = ({
 
   const handleRequestAddPolicy = useCallback(
     (dealId: string) => {
+      activeRecognition.current = null;
       retryPolicyClientLoad();
       setPolicyClientId(dealsById.get(dealId)?.clientId);
       setPolicyPrefill(null);
@@ -264,6 +286,8 @@ export const usePolicyActions = ({
 
   const handleAddPolicy = useCallback(
     async (dealId: string, values: PolicyFormValues) => {
+      const stage = policyPrefill?.recognition?.stage;
+      if (stage && stage !== 'completed' && stage !== 'failed') return;
       invalidateDealsCache();
       invalidateDealPoliciesCache(dealId);
       setIsSyncing(true);

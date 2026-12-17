@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import time
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
@@ -28,6 +28,8 @@ from django.conf import settings
 from docx import Document
 from PIL import Image, ImageOps, UnidentifiedImageError
 from PyPDF2 import PdfReader
+
+from .recognition_stream import stream_answer
 
 logger = logging.getLogger(__name__)
 
@@ -497,7 +499,12 @@ def is_policy_recognition_result_poor(data: dict) -> bool:
     return filled_key_fields < 2 and not has_vehicle and not has_payment
 
 
-def extract_text_from_bytes(content: bytes, filename: str) -> str:
+def extract_text_from_bytes(
+    content: bytes,
+    filename: str,
+    *,
+    on_event: Callable[[str, dict], None] | None = None,
+) -> str:
     """Извлечь текст из PDF, DOCX или DOC файла."""
 
     normalized_name = (filename or "").lower()
@@ -573,11 +580,15 @@ def extract_text_from_bytes(content: bytes, filename: str) -> str:
             reader = PdfReader(
                 content if hasattr(content, "read") else BytesIO(content)
             )
+            if on_event:
+                on_event(
+                    "processing", {"message": f"Страниц в PDF — {len(reader.pages)}"}
+                )
             text = "\n".join(page.extract_text() or "" for page in reader.pages)
             if text:
                 return text
         except Exception as exc:
-            logger.warning("Не удалось прочитать PDF %s: %s", filename, exc)
+            logger.warning("Не удалось прочитать PDF: %s", type(exc).__name__)
             raise PolicyRecognitionError(
                 f"Не удалось извлечь текст из PDF-файла {filename}."
             ) from exc
@@ -602,6 +613,12 @@ class PolicyRecognitionRun:
     deadline: float
     on_stage: Callable[[str], None] | None
     on_draft: Callable[[dict], None]
+    on_event: Callable[[str, dict], None] | None = None
+    on_candidate: Callable[[str], None] | None = None
+
+    def emit(self, kind: str, **data) -> None:
+        if self.on_event:
+            self.on_event(kind, data)
 
     def remaining(self) -> float:
         seconds = self.deadline - time.monotonic()
@@ -670,7 +687,10 @@ def _detect_pdf_page_rotation(image: Image.Image) -> int:
         pytesseract.TesseractError,
         pytesseract.TesseractNotFoundError,
     ) as exc:
-        logger.info("Не удалось определить ориентацию PDF-страницы через OSD: %s", exc)
+        logger.info(
+            "Не удалось определить ориентацию PDF-страницы через OSD: %s",
+            type(exc).__name__,
+        )
         return 0
 
     if rotation not in {90, 180, 270}:
@@ -1572,6 +1592,21 @@ def _chat_request(
     request_kwargs = {"model": model, "messages": messages, "temperature": 0}
     if use_tools:
         request_kwargs.update({"tools": tools, "tool_choice": tool_choice})
+    if run:
+        journal_messages = []
+        for message in messages:
+            content = _progress_content(message["content"])
+            for index, size in enumerate(_vision_input_dimensions([message]), 1):
+                content += f"\n[Изображение {index}, {size}]"
+            journal_messages.append({"role": message["role"], "content": content})
+        run.emit(
+            "request",
+            model=model,
+            messages=journal_messages,
+            temperature=0,
+            stream=True,
+        )
+        return stream_answer(client, request_kwargs, run)
     log_ai_diagnostic(
         "policy.request",
         model=model,
@@ -1716,13 +1751,14 @@ def _chat(
             round((time.monotonic() - started_at) * 1000),
             type(exc).__name__,
         )
-        log_ai_diagnostic(
-            "policy.error",
-            model=model,
-            messages=messages,
-            exception=exc,
-            duration_ms=round((time.monotonic() - started_at) * 1000),
-        )
+        if not run:
+            log_ai_diagnostic(
+                "policy.error",
+                model=model,
+                messages=messages,
+                exception=exc,
+                duration_ms=round((time.monotonic() - started_at) * 1000),
+            )
         classified = classify_ai_error(exc)
         message = classified.message
         if run and classified.provider_text:
@@ -1800,6 +1836,32 @@ def recognize_policy_interactive(
             if content:
                 progress_cb(message["role"], content)
 
+    snapshot_saved = False
+
+    def snapshot(candidate: str) -> None:
+        nonlocal snapshot_saved
+        if not run or snapshot_saved:
+            return
+        # Never repair partial JSON. The closing brace may arrive before the
+        # provider sends the final event or closes the HTTP connection.
+        try:
+            raw = json.loads(_extract_json_from_answer(candidate))
+            if not isinstance(raw, dict):
+                return
+            data = _normalize_policy_payload(raw)
+            if _collect_formal_issues(data):
+                return
+            draft = _validated_policy_draft(data, text)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return
+        if draft is not None:
+            run.on_draft(draft)
+            snapshot_saved = True
+            run.emit(
+                "processing",
+                message="Черновик прошёл проверку структуры, дат, сумм и VIN и сохранён.",
+            )
+
     attempts = 1 if run else MAX_ATTEMPTS
     for attempt in range(attempts):
         _check_cancel()
@@ -1811,9 +1873,11 @@ def recognize_policy_interactive(
             cancel_cb=cancel_cb,
             policy_model=use_policy_model,
             use_tools=False,
-            run=run,
+            run=replace(run, on_candidate=snapshot) if run else None,
         )
         messages.append({"role": "assistant", "content": answer})
+        if run:
+            run.emit("processing", message="Разбор JSON и нормализация данных полиса.")
         try:
             draft_data = _parse_policy_answer(answer, validate_payload=False)
         except json.JSONDecodeError as exc:
@@ -1828,10 +1892,15 @@ def recognize_policy_interactive(
             continue
 
         formal_issues = _collect_formal_issues(draft_data)
-        if run and not formal_issues:
-            draft = _validated_policy_draft(draft_data, text)
-            if draft is not None:
-                run.on_draft(draft)
+        if run:
+            if formal_issues:
+                run.emit(
+                    "warning",
+                    message="Замечания перед самопроверкой.",
+                    issues=formal_issues,
+                )
+            else:
+                snapshot(answer)
         verify_message = _build_verification_message(text, draft_data, formal_issues)
         verification_images = _verification_visual_content(messages)
         verify_messages = [
@@ -1869,6 +1938,11 @@ def recognize_policy_interactive(
             use_tools=False,
             run=run,
         )
+        if run:
+            run.emit(
+                "processing",
+                message="Проверка JSON, сверка данных полиса и VIN с исходным документом.",
+            )
         messages.extend(verify_messages)
         messages.append({"role": "assistant", "content": verify_answer})
 
@@ -1886,7 +1960,9 @@ def recognize_policy_interactive(
             if attempt == attempts - 1:
                 transcript = _log_conversation("text", messages)
                 raise PolicyRecognitionError(
-                    f"Не удалось разобрать JSON самопроверки: {exc}", transcript
+                    f"Не удалось разобрать JSON самопроверки: {exc}",
+                    transcript,
+                    code="ai_invalid_response",
                 )
             if progress_cb:
                 progress_cb("user", REMINDER)
@@ -1947,7 +2023,8 @@ def recognize_policy_from_pdf_images(
 ) -> Tuple[dict, str]:
     """Распознать полис по тексту и визуальным входам в одном запросе."""
 
-    log_ai_diagnostic("policy.vision_input", files=files)
+    if run is None:
+        log_ai_diagnostic("policy.vision_input", files=files)
 
     messages, source_text = _build_vision_messages(
         files,

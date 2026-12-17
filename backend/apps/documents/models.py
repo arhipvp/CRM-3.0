@@ -142,3 +142,20 @@ class ExternalJob(SoftDeleteModel):
 
     def __str__(self) -> str:
         return f"{self.kind}:{self.id} ({self.status})"
+
+
+class PolicyRecognitionEvent(models.Model):
+    """Временная запись журнала. После истечения срока хранения удаляется физически."""
+
+    job = models.ForeignKey(
+        ExternalJob,
+        on_delete=models.CASCADE,
+        related_name="recognition_events",
+        db_index=False,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    kind = models.CharField(max_length=64)
+    data = models.JSONField()
+
+    class Meta:
+        indexes = [models.Index(fields=["job", "id"])]

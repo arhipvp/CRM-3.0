@@ -1,0 +1,131 @@
+"""Read the OpenAI stream without letting a blocked socket stall draft recovery."""
+
+from queue import Empty, Queue
+from threading import Event, Thread
+from time import monotonic
+
+from apps.common.ai_errors import AIRecognitionError, classify_ai_error
+
+IDLE_SECONDS = 90
+USAGE_GRACE_SECONDS = 1
+
+
+def _read(stream, queue, cancelled):
+    # The worker supervises one isolated subprocess per job. A stuck reader
+    # cannot delay subprocess exit or access Django connections.
+    try:
+        for chunk in stream:
+            if cancelled.is_set():
+                return
+            queue.put(chunk)
+    except Exception as exc:
+        queue.put(exc)
+    finally:
+        queue.put(None)
+        stream.close()
+
+
+def stream_answer(client, request, run):
+    """Process only visible text. All callbacks run on the worker's main thread."""
+    started = monotonic()
+    first = last = None
+    usage = {}
+    parts = []
+    count = 0
+    status = "error"
+    cancelled = Event()
+    queue = Queue(maxsize=128)
+    finish = None
+    stop_at = None
+    try:
+        stream = client.chat.completions.create(
+            **request,
+            stream=True,
+            extra_body={"stream_options": {"include_usage": True}},
+        )
+        Thread(target=_read, args=(stream, queue, cancelled), daemon=True).start()
+        while True:
+            wait = run.remaining()
+            if stop_at is not None:
+                wait = min(wait, stop_at + USAGE_GRACE_SECONDS - monotonic())
+            elif last is not None:
+                wait = min(wait, last + IDLE_SECONDS - monotonic())
+            try:
+                if wait <= 0:
+                    raise Empty
+                chunk = queue.get(timeout=wait)
+            except Empty as exc:
+                if stop_at is not None:
+                    break
+                raise AIRecognitionError(
+                    "Превышено время ожидания данных Polza.ai.",
+                    code="ai_timeout",
+                    status_code=504,
+                ) from exc
+            if isinstance(chunk, Exception):
+                if finish == "stop":
+                    break
+                error = classify_ai_error(chunk)
+                if error.code == "ai_timeout" or isinstance(chunk, TimeoutError):
+                    raise AIRecognitionError(
+                        "Превышено время ожидания данных Polza.ai.",
+                        code="ai_timeout",
+                        status_code=504,
+                    ) from chunk
+                raise AIRecognitionError(
+                    "Поток ответа Polza.ai прерван.",
+                    code="ai_provider_unavailable",
+                    status_code=503,
+                ) from chunk
+            if chunk is None:
+                break
+            if stats := getattr(chunk, "usage", None):
+                usage = {
+                    key: getattr(stats, key, None)
+                    for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+                }
+            if stop_at is not None:
+                if usage:
+                    break
+                continue
+            if not chunk.choices:
+                continue
+            choice = chunk.choices[0]
+            finish = choice.finish_reason or finish
+            if finish == "stop":
+                stop_at = monotonic()
+            text = getattr(choice.delta, "content", None)
+            if not text:
+                continue
+            last = monotonic()
+            if first is None:
+                first = last
+            parts.append(text)
+            count += len(text)
+            run.emit("response_delta", text=text)
+            if run.on_candidate and ("}" in text or "```" in text):
+                run.on_candidate("".join(parts))
+        if finish != "stop" or not parts:
+            raise AIRecognitionError(
+                "Поток ответа Polza.ai завершился без полного результата.",
+                code="ai_provider_unavailable",
+                status_code=503,
+            )
+        status = "success"
+        return "".join(parts)
+    except Exception as exc:
+        error = classify_ai_error(exc)
+        run.emit(
+            "warning", message="Ошибка получения ответа Polza.ai.", code=error.code
+        )
+        raise
+    finally:
+        cancelled.set()
+        run.emit(
+            "response_end",
+            status=status,
+            characters=count,
+            usage=usage,
+            first_token_ms=None if first is None else round((first - started) * 1000),
+            duration_ms=round((monotonic() - started) * 1000),
+        )
