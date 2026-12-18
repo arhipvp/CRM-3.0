@@ -203,6 +203,7 @@ export interface PolicyRecognitionResult {
 
 export interface PolicyRecognitionPayload {
   results: PolicyRecognitionResult[];
+  field_issues?: string[];
   recovered?: boolean;
   verification?: {
     status: 'verified' | 'unverified';
@@ -213,6 +214,7 @@ export interface PolicyRecognitionPayload {
 export interface PolicyRecognitionJob {
   id: string;
   kind: 'policy_recognition';
+  deadline_at?: string | null;
   status: 'queued' | 'running' | 'succeeded' | 'failed';
   stage:
     | 'queued'
@@ -237,7 +239,8 @@ export interface PolicyRecognitionContext {
   since: number;
   error?: string;
   recovered?: boolean;
-  requiresReview: boolean;
+  fieldIssues?: string[];
+  deadlineAt?: string | null;
   onSaved: () => void;
 }
 

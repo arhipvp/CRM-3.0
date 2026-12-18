@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime
 from typing import Any, Callable, List
 
 from apps.common.ai_diagnostics import log_ai_diagnostic
@@ -42,6 +43,7 @@ def recognize_policy_files(
     on_draft: Callable[[dict], None] | None = None,
     on_event: EventCallback | None = None,
     recover_from_history: bool = False,
+    on_request: Callable[[], datetime] | None = None,
 ) -> dict:
     if on_event:
         on_event("processing", {"message": "Поиск документов в папке сделки"})
@@ -216,6 +218,7 @@ def recognize_policy_files(
             on_draft=on_draft,
             on_event=on_event,
             recover_from_history=recover_from_history,
+            on_request=on_request,
         )
 
     return {"results": results}
@@ -233,6 +236,7 @@ def _recognition_payload(
     on_draft: Callable[[dict], None] | None,
     on_event: EventCallback | None = None,
     recover_from_history: bool = False,
+    on_request: Callable[[], datetime] | None = None,
 ) -> dict:
     combined_text = "\n\n".join(
         f"Файл {file_data['name']}:\n{file_data['text']}"
@@ -275,7 +279,7 @@ def _recognition_payload(
     )
     draft_payload: dict | None = None
 
-    def save_draft(draft: dict) -> None:
+    def save_draft(draft: dict, issues: list[str]) -> None:
         nonlocal draft_payload
         draft_results = results.copy()
         _append_parsed_files(
@@ -284,14 +288,12 @@ def _recognition_payload(
             draft,
             needs_vision,
             has_text,
-            unverified=True,
         )
         draft_payload = {
             "results": draft_results,
-            "verification": {"status": "unverified", "reason": "timeout"},
+            "field_issues": issues,
         }
         if recovery and recovery.recovered_stage == "extracting":
-            draft_payload["verification"]["reason"] = "recovered"
             draft_payload["recovered"] = True
         if on_draft:
             on_draft(draft_payload)
@@ -303,7 +305,12 @@ def _recognition_payload(
     }
     if deadline is not None:
         options["run"] = PolicyRecognitionRun(
-            deadline, on_stage, save_draft, on_event=on_event, recovery=recovery
+            deadline,
+            on_stage,
+            save_draft,
+            on_event=on_event,
+            recovery=recovery,
+            on_request=on_request,
         )
 
     try:
@@ -318,12 +325,8 @@ def _recognition_payload(
     except PolicyRecognitionError as exc:
         if on_event:
             on_event("warning", {"message": str(exc), "code": exc.code})
-        reason = _fallback_reason(exc)
-        if draft_payload is not None and reason:
-            return {
-                "results": draft_payload["results"],
-                "verification": {"status": "unverified", "reason": reason},
-            }
+        if draft_payload is not None:
+            return draft_payload
         _append_recognition_error_results(
             results,
             downloaded_files,
@@ -332,36 +335,10 @@ def _recognition_payload(
         )
         return {"results": results}
 
-    if recovery and recovery.recovered_stage == "extracting":
-        # The validated first response was saved via on_draft. Fail closed if absent.
-        if draft_payload is None or not draft_payload.get("recovered"):
-            raise PolicyRecognitionError("Не удалось восстановить черновик полиса.")
+    if draft_payload is not None:
         return draft_payload
-
     _append_parsed_files(results, downloaded_files, data, needs_vision, has_text)
-    payload = {"results": results}
-    if deadline is not None:
-        payload["verification"] = {"status": "verified"}
-    if recovery and recovery.recovered_stage == "verifying":
-        payload["recovered"] = True
-    return payload
-
-
-def _fallback_reason(error: PolicyRecognitionError) -> str | None:
-    if (
-        error.code == "ai_timeout"
-        or error.status_code in {408, 504}
-        or isinstance(error.cause, TimeoutError)
-    ):
-        return "timeout"
-    # 502 также является значением по умолчанию для локальных ошибок.
-    if error.code in {
-        "ai_provider_unavailable",
-        "ai_invalid_response",
-        "ai_rate_limited",
-    } or error.status_code in {429, 500, 503}:
-        return "unavailable"
-    return None
+    return {"results": results}
 
 
 def _append_parsed_files(
@@ -370,15 +347,11 @@ def _append_parsed_files(
     data: dict,
     used_vision: bool,
     has_text: bool,
-    *,
-    unverified: bool = False,
 ) -> None:
     primary_file_id = downloaded_files[0]["id"]
     for file_data in downloaded_files:
         is_primary = file_data["id"] == primary_file_id
-        if is_primary and unverified:
-            message = "Самопроверка не завершена. Сверьте данные с полисом."
-        elif is_primary and used_vision and has_text:
+        if is_primary and used_vision and has_text:
             message = "Распознано по тексту и изображениям."
         elif is_primary and used_vision:
             message = "Распознано через Vision ИИ."

@@ -120,7 +120,7 @@ const buildPaymentDraft = (entry: Record<string, unknown>): PaymentDraft => {
     normalizeDateValue(entry.date);
   const description = normalizeStringValue(entry.description ?? entry.note ?? entry.details);
   return {
-    amount: amount || '0',
+    amount,
     description,
     scheduledDate: scheduledDate || '',
     actualDate: '',

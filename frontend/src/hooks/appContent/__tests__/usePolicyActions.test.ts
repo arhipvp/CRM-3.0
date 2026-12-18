@@ -581,7 +581,6 @@ describe('usePolicyActions counterparty defaults', () => {
     const context = {
       session,
       since: Date.now(),
-      requiresReview: false,
       onSaved: vi.fn(),
       open: true,
       stage: 'uploading' as const,

@@ -1,4 +1,5 @@
 import React from 'react';
+import { RecognitionHint } from './RecognitionHint';
 import { Button } from '../../../common/Button';
 
 import type {
@@ -11,6 +12,7 @@ import type {
 import { Combobox } from '../../../common/forms/Combobox';
 
 interface PolicyBasicsStepProps {
+  fieldIssues?: string[];
   number: string;
   onNumberChange: (value: string) => void;
   insuranceCompanyId: string;
@@ -59,6 +61,7 @@ interface PolicyBasicsStepProps {
 }
 
 export const PolicyBasicsStep: React.FC<PolicyBasicsStepProps> = ({
+  fieldIssues,
   number,
   onNumberChange,
   insuranceCompanyId,
@@ -116,6 +119,7 @@ export const PolicyBasicsStep: React.FC<PolicyBasicsStepProps> = ({
           <label className="app-label" htmlFor="policy-number-input">
             Номер полиса *
           </label>
+          {!number && fieldIssues?.includes('policy.policy_number') && <RecognitionHint />}
           <input
             id="policy-number-input"
             type="text"
@@ -129,6 +133,9 @@ export const PolicyBasicsStep: React.FC<PolicyBasicsStepProps> = ({
           <label className="app-label" htmlFor="policy-company-select">
             Страховая компания *
           </label>
+          {!insuranceCompanyId && fieldIssues?.includes('policy.insurance_company') && (
+            <RecognitionHint />
+          )}
           <select
             id="policy-company-select"
             value={insuranceCompanyId}
@@ -151,6 +158,9 @@ export const PolicyBasicsStep: React.FC<PolicyBasicsStepProps> = ({
           <label className="app-label" htmlFor="policy-type-select">
             Тип страхования *
           </label>
+          {!insuranceTypeId && fieldIssues?.includes('policy.insurance_type') && (
+            <RecognitionHint />
+          )}
           <select
             id="policy-type-select"
             value={insuranceTypeId}
@@ -191,6 +201,7 @@ export const PolicyBasicsStep: React.FC<PolicyBasicsStepProps> = ({
         <label className="app-label" htmlFor="policy-client-combobox">
           Страхователь
         </label>
+        {!clientQuery && fieldIssues?.includes('client_name') && <RecognitionHint />}
         <div className="mt-2 relative flex flex-col gap-2">
           <div className="relative flex items-center gap-2">
             <Combobox
@@ -278,6 +289,7 @@ export const PolicyBasicsStep: React.FC<PolicyBasicsStepProps> = ({
             <label className="app-label" htmlFor="policy-vehicle-vin">
               VIN
             </label>
+            {!vin && fieldIssues?.includes('policy.vehicle_vin') && <RecognitionHint />}
             <input
               id="policy-vehicle-vin"
               type="text"
@@ -297,6 +309,7 @@ export const PolicyBasicsStep: React.FC<PolicyBasicsStepProps> = ({
             <label className="app-label" htmlFor="policy-deductible-input">
               Франшиза, ₽
             </label>
+            {!deductible && fieldIssues?.includes('policy.deductible') && <RecognitionHint />}
             <input
               id="policy-deductible-input"
               type="number"
@@ -346,6 +359,9 @@ export const PolicyBasicsStep: React.FC<PolicyBasicsStepProps> = ({
             <label className="app-label" htmlFor="policy-mortgage-bank-select">
               Банк *
             </label>
+            {!mortgageBankId && fieldIssues?.includes('policy.mortgage_bank') && (
+              <RecognitionHint />
+            )}
             <select
               id="policy-mortgage-bank-select"
               value={mortgageBankId}
@@ -374,6 +390,9 @@ export const PolicyBasicsStep: React.FC<PolicyBasicsStepProps> = ({
             <label className="app-label" htmlFor="policy-loan-agreement-number-input">
               Номер кредитного договора *
             </label>
+            {!loanAgreementNumber && fieldIssues?.includes('policy.loan_agreement_number') && (
+              <RecognitionHint />
+            )}
             <input
               id="policy-loan-agreement-number-input"
               type="text"

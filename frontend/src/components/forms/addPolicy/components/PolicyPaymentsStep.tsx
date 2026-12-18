@@ -1,4 +1,5 @@
 import React from 'react';
+import { RecognitionHint } from './RecognitionHint';
 
 import { DateInput } from '../../../common/forms/DateInput';
 import { Button } from '../../../common/Button';
@@ -11,6 +12,7 @@ import type { PaymentDraftOrderEntry } from '../paymentDraftOrdering';
 import type { PaymentIssuesByIndex } from '../paymentIssues';
 
 interface PolicyPaymentsStepProps {
+  fieldIssues?: string[];
   startDate: string;
   onStartDateChange: (value: string) => void;
   endDate: string;
@@ -41,6 +43,7 @@ interface PolicyPaymentsStepProps {
 }
 
 export const PolicyPaymentsStep: React.FC<PolicyPaymentsStepProps> = ({
+  fieldIssues,
   startDate,
   onStartDateChange,
   endDate,
@@ -143,6 +146,7 @@ export const PolicyPaymentsStep: React.FC<PolicyPaymentsStepProps> = ({
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <div>
           <label className="app-label">Дата начала</label>
+          {!startDate && fieldIssues?.includes('policy.start_date') && <RecognitionHint />}
           <DateInput
             value={startDate}
             onChange={(event) => onStartDateChange(event.target.value)}
@@ -151,6 +155,7 @@ export const PolicyPaymentsStep: React.FC<PolicyPaymentsStepProps> = ({
         </div>
         <div>
           <label className="app-label">Дата окончания</label>
+          {!endDate && fieldIssues?.includes('policy.end_date') && <RecognitionHint />}
           <DateInput
             value={endDate}
             onChange={(event) => onEndDateChange(event.target.value)}

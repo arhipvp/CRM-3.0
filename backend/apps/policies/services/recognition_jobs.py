@@ -2,7 +2,7 @@
 
 import logging
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from apps.common.drive import DriveError
 from apps.deals.models import Deal
@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 KIND = ExternalJob.Kind.POLICY_RECOGNITION
 Status = ExternalJob.Status
 RETENTION = timedelta(hours=24)
+PREPARATION_ERROR = "Время подготовки документов истекло. Попробуйте ещё раз."
 TIMEOUT_ERROR = "Время распознавания истекло. Не удалось подготовить черновик полиса."
 WORKER_ERROR = "Обработка полиса прервана. Попробуйте ещё раз."
 
@@ -29,7 +30,7 @@ def _jobs():
     return ExternalJob.objects.filter(kind=KIND)
 
 
-def _budget():
+def _queue_budget():
     return timedelta(seconds=settings.POLICY_RECOGNITION_BUDGET_SECONDS)
 
 
@@ -103,16 +104,37 @@ def _finish(jobs, *, result=None, error=""):
 
 
 def _expire_overdue(jobs):
-    cutoff = timezone.now() - _budget()
+    now = timezone.now()
+    cutoff = now - _queue_budget()
     waiting = jobs.filter(status=Status.QUEUED, created_at__lte=cutoff)
     _finish(waiting, error="Время ожидания в очереди истекло. Попробуйте ещё раз.")
-    running = jobs.filter(status=Status.RUNNING, started_at__lte=cutoff)
-    finish_timeout(running)
+    running = jobs.filter(status=Status.RUNNING)
+    # All stored deadlines are UTC ISO strings with the same precision. Check
+    # the phase inside UPDATE so the preparation timeout cannot kill a live call.
+    stamp = now.isoformat(timespec="microseconds")
+    _finish(
+        running.filter(
+            payload__deadline_at__isnull=True,
+            payload__preparation_deadline_at__lte=stamp,
+        ),
+        error=PREPARATION_ERROR,
+    )
+    finish_timeout(
+        running.filter(
+            Q(payload__deadline_at__lte=stamp)
+            # Old workers only stored started_at and used the original budget.
+            | Q(
+                payload__preparation_deadline_at__isnull=True,
+                payload__deadline_at__isnull=True,
+                started_at__lte=cutoff,
+            )
+        )
+    )
 
 
 def finish_timeout(running):
     # Only on_draft writes a non-null result before completion. It has already
-    # passed the policy schema checks and carries the manual review warning.
+    # passed the checks needed for a usable draft.
     now = timezone.now()
     running.update(
         status=Case(
@@ -142,14 +164,26 @@ def maintain_recognitions():
 @transaction.atomic
 def claim_recognition():
     queued = _jobs().filter(
-        status=Status.QUEUED, attempts=0, created_at__gt=timezone.now() - _budget()
+        status=Status.QUEUED,
+        attempts=0,
+        created_at__gt=timezone.now() - _queue_budget(),
     )
     job = queued.select_for_update(skip_locked=True).order_by("created_at").first()
     if not job:
         return None
     now = timezone.now()
+    preparation_deadline = now + timedelta(
+        seconds=settings.POLICY_RECOGNITION_PREPARATION_SECONDS
+    )
+    job.payload["preparation_deadline_at"] = preparation_deadline.isoformat(
+        timespec="microseconds"
+    )
     if not queued.filter(pk=job.pk).update(
-        status=Status.RUNNING, started_at=now, updated_at=now, attempts=1
+        status=Status.RUNNING,
+        started_at=now,
+        updated_at=now,
+        attempts=1,
+        payload=job.payload,
     ):
         return None
     job.started_at = now
@@ -159,13 +193,19 @@ def claim_recognition():
 
 
 def remaining_seconds(job):
-    return (job.started_at + _budget() - timezone.now()).total_seconds()
+    stamp = job.payload.get("deadline_at") or job.payload.get("preparation_deadline_at")
+    deadline = (
+        datetime.fromisoformat(stamp)
+        if stamp
+        else (job.started_at or job.created_at) + _queue_budget()
+    )
+    return (deadline - timezone.now()).total_seconds()
 
 
 def refresh_overdue(job):
     # A worker may have been stopped during deployment. Never requeue the AI call.
     if job.status in (Status.RUNNING, Status.QUEUED):
-        if (job.started_at or job.created_at) + _budget() <= timezone.now():
+        if remaining_seconds(job) <= 0:
             _expire_overdue(_jobs().filter(pk=job.pk))
             job.refresh_from_db()
     return job
@@ -202,6 +242,21 @@ def execute_recognition(job_id):
         events("stage", {"stage": stage})
         logger.info("Policy recognition job=%s stage=%s", job.pk, stage)
 
+    def begin_request():
+        nonlocal deadline
+        if time.monotonic() >= deadline or "deadline_at" in job.payload:
+            raise TimeoutError
+        now = timezone.now()
+        seconds = settings.POLICY_RECOGNITION_RESPONSE_SECONDS
+        expires = now + timedelta(seconds=seconds)
+        deadline = time.monotonic() + seconds
+        job.payload["deadline_at"] = expires.isoformat(timespec="microseconds")
+        if not running.filter(payload__deadline_at__isnull=True).update(
+            payload=job.payload, updated_at=now
+        ):
+            raise TimeoutError
+        return expires
+
     def store_draft(draft):
         running.update(result=draft, updated_at=timezone.now())
 
@@ -216,7 +271,7 @@ def execute_recognition(job_id):
             "stage",
             {
                 "stage": "preparing",
-                "budget_seconds": settings.POLICY_RECOGNITION_BUDGET_SECONDS,
+                "budget_seconds": settings.POLICY_RECOGNITION_PREPARATION_SECONDS,
             },
         )
         try:
@@ -225,6 +280,7 @@ def execute_recognition(job_id):
                 job.payload["file_ids"],
                 deadline=deadline,
                 on_stage=report_stage,
+                on_request=begin_request,
                 on_draft=store_draft,
                 on_event=events,
                 recover_from_history=job.payload.get("recover_from_history") is True,
@@ -232,12 +288,14 @@ def execute_recognition(job_id):
         finally:
             events.flush()
         if time.monotonic() >= deadline:
+            raise TimeoutError
+        events("result", result)
+        _finish(running, result=result)
+    except TimeoutError:
+        if "deadline_at" in job.payload:
             finish_timeout(running)
         else:
-            events("result", result)
-            _finish(running, result=result)
-    except TimeoutError:
-        finish_timeout(running)
+            _finish(running, error=PREPARATION_ERROR)
     except PolicyRecognitionFolderMissing as exc:
         _finish(running, error=str(exc))
     except DriveError:

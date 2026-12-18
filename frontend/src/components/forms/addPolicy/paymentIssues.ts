@@ -106,6 +106,14 @@ export const buildPaymentIssuesByIndex = ({
       return;
     }
 
+    if (!scheduledDate && payment.missingRecognizedDate) {
+      issues.push({
+        severity: 'warning',
+        field: 'scheduledDate',
+        message: 'Плановая дата не распознана. Укажите её вручную.',
+      });
+    }
+
     if (scheduledDate && isOutOfRange(scheduledDate, startDate, endDate)) {
       issues.push({
         severity: 'error',

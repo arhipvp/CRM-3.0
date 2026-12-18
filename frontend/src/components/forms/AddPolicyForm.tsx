@@ -93,9 +93,6 @@ export const AddPolicyForm: React.FC<AddPolicyFormProps> = (props) => {
     updateRecordField,
     removeRecord,
     handleSubmit,
-    manuallyReviewed,
-    setManuallyReviewed,
-    reviewPending,
     onCancel,
     onRequestAddClient,
     salesChannels,
@@ -109,22 +106,6 @@ export const AddPolicyForm: React.FC<AddPolicyFormProps> = (props) => {
       onKeyDown={handleFormKeyDown}
       className="flex h-full min-h-0 flex-col"
     >
-      {props.requiresManualReview && (
-        <div className="border-b border-amber-200 bg-amber-50 px-5 py-3 text-sm text-amber-900">
-          <p role="alert">
-            <strong>Автоматическая проверка не завершена.</strong> Сверьте данные с оригиналом
-            полиса перед сохранением.
-          </p>
-          <label className="mt-2 flex items-center gap-2 font-semibold">
-            <input
-              type="checkbox"
-              checked={manuallyReviewed}
-              onChange={(event) => setManuallyReviewed(event.target.checked)}
-            />
-            Данные сверены с полисом
-          </label>
-        </div>
-      )}
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5" data-testid="policy-form-body">
         <div className="space-y-6">
           {(error || optionsError) && (
@@ -150,6 +131,7 @@ export const AddPolicyForm: React.FC<AddPolicyFormProps> = (props) => {
           {currentStep === 1 && (
             <div className="space-y-4">
               <PolicyBasicsStep
+                fieldIssues={props.fieldIssues}
                 number={number}
                 onNumberChange={setNumber}
                 insuranceCompanyId={insuranceCompanyId}
@@ -232,6 +214,7 @@ export const AddPolicyForm: React.FC<AddPolicyFormProps> = (props) => {
 
           {currentStep === 2 && (
             <PolicyPaymentsStep
+              fieldIssues={props.fieldIssues}
               startDate={startDate}
               onStartDateChange={handleStartDateChange}
               endDate={endDate}
@@ -328,7 +311,7 @@ export const AddPolicyForm: React.FC<AddPolicyFormProps> = (props) => {
               onClick={markFinalSubmitIntent}
               variant="primary"
               icon="check"
-              disabled={isSubmitting || reviewPending}
+              disabled={isSubmitting}
             >
               {isSubmitting ? 'Сохраняем...' : submitLabel}
             </Button>

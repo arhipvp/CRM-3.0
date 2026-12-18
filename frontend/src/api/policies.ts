@@ -321,6 +321,9 @@ function mapRecognitionPayload(payload: PolicyRecognitionPayload): PolicyRecogni
   const rawResults: unknown[] = Array.isArray(payload?.results) ? payload.results : [];
   return {
     ...(payload.recovered === true && { recovered: true }),
+    ...(Array.isArray(payload.field_issues) && {
+      field_issues: payload.field_issues.filter((path) => typeof path === 'string'),
+    }),
     ...(payload.verification && { verification: payload.verification }),
     results: rawResults.map((raw) => {
       const item = raw as Record<string, unknown>;

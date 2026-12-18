@@ -24,7 +24,8 @@ def serialize_external_job(job: ExternalJob) -> dict:
         "finished_at": job.finished_at,
     }
     if job.kind == ExternalJob.Kind.POLICY_RECOGNITION:
-        # A saved first pass is private until verification finishes or times out.
+        data["deadline_at"] = job.payload.get("deadline_at")
+        # A saved draft is private until the worker publishes a terminal result.
         if job.status != ExternalJob.Status.SUCCEEDED:
             data["result"] = None
         if job.status == ExternalJob.Status.RUNNING:

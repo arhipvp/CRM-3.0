@@ -177,7 +177,7 @@ describe('useDealDriveFiles', () => {
         null,
         'p',
         ['p'],
-        expect.objectContaining({ jobId: job.id, requiresReview: true }),
+        expect.objectContaining({ jobId: job.id, stage: 'completed' }),
       );
     } finally {
       vi.useRealTimers();
@@ -273,7 +273,7 @@ describe('useDealDriveFiles', () => {
   });
 
   it.each([true, false])(
-    'opens recovered results without another POST, manual review required %s',
+    'opens recovered results without another POST, legacy unverified flag %s',
     async (requiresReview) => {
       const onPolicyDraftReady = vi.fn();
       vi.mocked(fetchLatestPolicyRecognition).mockResolvedValueOnce({
@@ -281,6 +281,7 @@ describe('useDealDriveFiles', () => {
         result: {
           results: completed.result!.results,
           recovered: true,
+          field_issues: ['policy.start_date'],
           verification: requiresReview
             ? { status: 'unverified', reason: 'recovered' }
             : { status: 'verified' },
@@ -291,7 +292,7 @@ describe('useDealDriveFiles', () => {
       act(() => resultRef.current?.recognitionProgress?.openDraft?.());
       expect(onPolicyDraftReady.mock.calls[0][5]).toMatchObject({
         recovered: true,
-        requiresReview,
+        fieldIssues: ['policy.start_date'],
       });
       expect(recognizeDealPoliciesMock).not.toHaveBeenCalled();
     },

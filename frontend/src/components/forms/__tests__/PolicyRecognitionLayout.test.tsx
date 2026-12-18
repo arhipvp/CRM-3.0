@@ -15,7 +15,6 @@ it('locks editing and submitting until completion, then keeps changes when toggl
     session: new AbortController().signal,
     open: true,
     since: Date.now(),
-    requiresReview: false,
     onSaved: vi.fn(),
   };
   const form = (stage: PolicyRecognitionContext['stage']) => (

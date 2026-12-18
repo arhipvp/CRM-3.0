@@ -9,6 +9,7 @@ from apps.policies.services.recognition_jobs import (
     execute_recognition,
     interrupt_recognition,
     maintain_recognitions,
+    refresh_overdue,
     remaining_seconds,
 )
 from django.conf import settings
@@ -30,10 +31,25 @@ def run_one(job):
         str(job.pk),
     ]
     try:
-        subprocess.run(command, timeout=max(0, remaining_seconds(job)), check=True)
-    except subprocess.TimeoutExpired:
-        logger.warning("Policy recognition job=%s reached deadline", job.pk)
-        interrupt_recognition(job.pk, timed_out=True)
+        with subprocess.Popen(command) as process:
+            try:
+                while True:
+                    try:
+                        code = process.wait(timeout=max(0, remaining_seconds(job)))
+                    except subprocess.TimeoutExpired:
+                        # Sending the request replaces the preparation deadline.
+                        # Refresh only at a deadline, not on a polling loop.
+                        job.refresh_from_db()
+                        refresh_overdue(job)
+                        if job.finished_at:
+                            return
+                        continue
+                    if code:
+                        raise subprocess.CalledProcessError(code, command)
+                    return
+            finally:
+                if process.poll() is None:
+                    process.kill()
     except (OSError, subprocess.CalledProcessError) as exc:
         logger.error("Policy recognition job=%s failed: %s", job.pk, type(exc).__name__)
         interrupt_recognition(job.pk, timed_out=False)

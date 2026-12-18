@@ -46,6 +46,7 @@ const normalizePayment = (payment: PaymentDraft) => ({
   kind: payment.kind ?? 'premium',
   autoDefault: payment.autoDefault,
   autoScheduledDate: payment.autoScheduledDate,
+  missingRecognizedDate: payment.missingRecognizedDate,
   amount: payment.amount ?? '',
   description: payment.description ?? '',
   scheduledDate: payment.scheduledDate ?? '',
@@ -101,6 +102,7 @@ export const normalizeCreateFormPayments = ({
 
 export const buildInitialPolicyFormSnapshot = ({
   initialValues,
+  fieldIssues,
   isEditing,
   defaultCounterparty,
   executorName,
@@ -108,6 +110,7 @@ export const buildInitialPolicyFormSnapshot = ({
   insuranceTypeName,
 }: {
   initialValues?: PolicyFormValues;
+  fieldIssues?: string[];
   salesChannelName?: string;
   insuranceTypeName?: string;
   isEditing?: boolean;
@@ -123,8 +126,9 @@ export const buildInitialPolicyFormSnapshot = ({
       brand: initialValues.brand ?? '',
       model: initialValues.model ?? '',
       vin: initialValues.vin ?? '',
-      deductible:
-        initialValues.deductible !== undefined && initialValues.deductible !== null
+      deductible: fieldIssues?.includes('policy.deductible')
+        ? ''
+        : initialValues.deductible !== undefined && initialValues.deductible !== null
           ? String(initialValues.deductible)
           : '0',
       officialDealer: initialValues.officialDealer ?? null,
@@ -149,7 +153,11 @@ export const buildInitialPolicyFormSnapshot = ({
           }))
         : applyFinanceDefaults(
             normalizeCreateFormPayments({
-              payments: initialValues.payments ?? [],
+              payments: (initialValues.payments ?? []).map((payment, index) =>
+                fieldIssues?.includes(`payments.${index}.payment_date`)
+                  ? { ...payment, missingRecognizedDate: true }
+                  : payment,
+              ),
               defaultCounterparty,
               executorName,
             }),

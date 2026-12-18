@@ -1,5 +1,5 @@
 import subprocess
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest.mock import patch
 from urllib.parse import quote
 from uuid import uuid4
@@ -18,7 +18,11 @@ from django.test import override_settings
 from django.utils import timezone
 
 
-@override_settings(POLICY_RECOGNITION_BUDGET_SECONDS=600)
+@override_settings(
+    POLICY_RECOGNITION_BUDGET_SECONDS=600,
+    POLICY_RECOGNITION_PREPARATION_SECONDS=60,
+    POLICY_RECOGNITION_RESPONSE_SECONDS=300,
+)
 class RecognitionJobTests(AuthenticatedAPITestCase):
     def setUp(self):
         super().setUp()
@@ -59,6 +63,7 @@ class RecognitionJobTests(AuthenticatedAPITestCase):
         self.assertEqual(first.status_code, 202)
         self.assertEqual(first.data["stage"], "queued")
         self.assertNotIn("payload", first.data)
+        self.assertIsNone(first.data["deadline_at"])
         self.assertEqual(self.start(["b", "a"]).data["id"], first.data["id"])
         self.assertEqual(self.start(["c"]).status_code, 409)
         self.assertEqual(ExternalJob.objects.get().payload["file_ids"], ["a", "b"])
@@ -71,7 +76,7 @@ class RecognitionJobTests(AuthenticatedAPITestCase):
 
     def test_progress_draft_hidden_and_success_restored(self):
         job = self.claim()
-        verified = {**self.draft, "verification": {"status": "verified"}}
+        completed = {"results": self.draft["results"]}
         observed = []
 
         def recognize(
@@ -80,35 +85,43 @@ class RecognitionJobTests(AuthenticatedAPITestCase):
             *,
             deadline,
             on_stage,
+            on_request,
             on_draft,
             on_event,
             recover_from_history,
         ):
             self.assertTrue(recover_from_history)
             on_stage("extracting")
+            self.assertIsNone(self.detail(job).data["deadline_at"])
+            expires = on_request()
+            self.assertAlmostEqual(
+                (expires - timezone.now()).total_seconds(), 300, delta=2
+            )
             on_event("response_delta", {"text": "Полис"})
             observed.append(self.detail(job).data)
             on_draft(self.draft)
-            on_stage("verifying")
+            self.assertEqual(
+                datetime.fromisoformat(observed[0]["deadline_at"]), expires
+            )
             observed.append(self.api_client.get(self.latest).data)
-            return verified
+            return completed
 
         with patch.object(jobs, "recognize_policy_files", side_effect=recognize):
             jobs.execute_recognition(job.pk)
-        self.assertEqual([o["stage"] for o in observed], ["extracting", "verifying"])
+        self.assertEqual([o["stage"] for o in observed], ["extracting", "extracting"])
         self.assertTrue(all(o["result"] is None for o in observed))
         done = self.detail(job)
         self.assertEqual(done.data["stage"], "completed")
-        self.assertEqual(done.data["result"], verified)
+        self.assertEqual(done.data["result"], completed)
         events = list(job.recognition_events.order_by("id"))
         self.assertEqual(
             [event.kind for event in events],
-            ["stage", "stage", "stage", "response_delta", "stage", "result"],
+            ["stage", "stage", "stage", "response_delta", "result"],
         )
         self.assertEqual(events[3].data["text"], "Полис")
-        self.assertEqual(events[-1].data, verified)
+        self.assertEqual(events[-1].data, completed)
         self.assertIn("no-store", done.headers["Cache-Control"])
-        self.assertEqual(self.api_client.get(self.latest).data["result"], verified)
+        self.assertEqual(self.api_client.get(self.latest).data["result"], completed)
 
     def test_permissions_for_submit_execute_and_read(self):
         job = self.claim()
@@ -162,15 +175,34 @@ class RecognitionJobTests(AuthenticatedAPITestCase):
 
     def test_deadline_kills_stalled_process_and_publishes_only_saved_draft(self):
         job = self.claim()
-        job.started_at -= timedelta(seconds=350)
-        ExternalJob.objects.filter(pk=job.pk).update(
-            result=self.draft, started_at=job.started_at
-        )
-        with patch(
-            "subprocess.run", side_effect=subprocess.TimeoutExpired("worker", 250)
-        ) as process:
+        now = job.started_at
+        payload = {
+            **job.payload,
+            "deadline_at": (now + timedelta(seconds=330)).isoformat(
+                timespec="microseconds"
+            ),
+        }
+        ExternalJob.objects.filter(pk=job.pk).update(result=self.draft, payload=payload)
+
+        with (
+            patch("subprocess.Popen") as popen,
+            patch.object(jobs, "timezone") as clock,
+        ):
+            process = popen.return_value.__enter__.return_value
+            process.poll.return_value = None
+            clock.now.return_value = now
+
+            def wait(timeout):
+                clock.now.return_value += timedelta(seconds=timeout)
+                raise subprocess.TimeoutExpired("worker", timeout)
+
+            process.wait.side_effect = wait
             run_one(job)
-        self.assertAlmostEqual(process.call_args.kwargs["timeout"], 250, delta=3)
+            self.assertEqual(
+                [call.kwargs["timeout"] for call in process.wait.call_args_list],
+                [60, 270],
+            )
+            process.kill.assert_called_once()
         self.assertEqual(self.detail(job).data["result"], self.draft)
         self.assertEqual(self.detail(job).data["status"], "succeeded")
         # A late callback cannot overwrite a terminal result.
@@ -179,13 +211,34 @@ class RecognitionJobTests(AuthenticatedAPITestCase):
 
     def test_abandoned_worker_without_draft_is_not_retried(self):
         job = self.claim()
-        ExternalJob.objects.filter(pk=job.pk).update(
-            started_at=timezone.now() - timedelta(hours=1)
+        job.payload["deadline_at"] = (timezone.now() - timedelta(seconds=1)).isoformat(
+            timespec="microseconds"
         )
+        ExternalJob.objects.filter(pk=job.pk).update(payload=job.payload)
         self.assertFalse(process_next_external_job())
         self.assertEqual(self.detail(job).data["status"], "failed")
         self.assertEqual(self.detail(job).data["error"], jobs.TIMEOUT_ERROR)
         self.assertIsNone(jobs.claim_recognition())
+
+    def test_expired_preparation_stops_before_paid_request(self):
+        job = self.claim()
+        with patch.object(jobs, "timezone") as clock:
+            clock.now.return_value = job.started_at + timedelta(seconds=60)
+            jobs.maintain_recognitions()
+        self.assertEqual(self.detail(job).data["error"], jobs.PREPARATION_ERROR)
+        self.assertIsNone(self.detail(job).data["deadline_at"])
+
+    def test_legacy_running_job_keeps_original_deadline(self):
+        job = self.claim()
+        job.payload.pop("preparation_deadline_at")
+        ExternalJob.objects.filter(pk=job.pk).update(payload=job.payload)
+        with patch.object(jobs, "timezone") as clock:
+            clock.now.return_value = job.started_at + timedelta(seconds=350)
+            jobs.maintain_recognitions()
+            self.assertEqual(self.detail(job).data["status"], "running")
+            clock.now.return_value = job.started_at + timedelta(seconds=600)
+            jobs.maintain_recognitions()
+            self.assertEqual(self.detail(job).data["status"], "failed")
 
     def test_queue_does_not_run_stale_requests(self):
         self.start()
@@ -223,7 +276,7 @@ class RecognitionJobTests(AuthenticatedAPITestCase):
         self.assertEqual(self.detail(other).data["result"], other.result)
 
     @override_settings(AI_API_KEY=uuid4().hex, POLICY_RECOGNITION_MODEL="test-model")
-    @patch("apps.policies.ai_service.recover_answer", return_value=None)
+    @patch("apps.policies.recognition_stream.recover_answer", return_value=None)
     def test_stream_disconnect_restores_draft_and_replayable_journal(self, _history):
         job = self.claim()
         Deal.objects.filter(pk=self.deal.pk).update(drive_folder_id="folder")
@@ -249,7 +302,12 @@ class RecognitionJobTests(AuthenticatedAPITestCase):
         create.assert_called_once()
         job.refresh_from_db()
         self.assertEqual(job.status, "succeeded")
-        self.assertEqual(job.result["verification"]["status"], "unverified")
+        self.assertNotIn("verification", job.result)
+        request = job.recognition_events.get(kind="request")
+        self.assertEqual(
+            datetime.fromisoformat(request.data["deadline_at"]),
+            datetime.fromisoformat(self.detail(job).data["deadline_at"]),
+        )
         response = self.api_client.get(f"/api/v1/external-jobs/{job.pk}/events/")
         self.assertNotContains(response, "internal detail")
         self.assertNotContains(response, "PRIVATE")
@@ -278,7 +336,6 @@ class RecognitionJobTests(AuthenticatedAPITestCase):
 
         def respond(request):
             self.assertEqual(request.method, "GET")
-            self.assertEqual(self.detail(job).data["stage"], "recovering")
             paths.append(request.url.path)
             if request.url.path.endswith("/log"):
                 messages = create.call_args.kwargs["messages"]
@@ -337,9 +394,7 @@ class RecognitionJobTests(AuthenticatedAPITestCase):
         self.assertEqual(paths, [path, path + "/log"])
         result = self.detail(job).data["result"]
         self.assertTrue(result["recovered"])
-        self.assertEqual(
-            result["verification"], {"status": "unverified", "reason": "recovered"}
-        )
+        self.assertNotIn("verification", result)
         response = self.api_client.get(f"/api/v1/external-jobs/{job.pk}/events/")
         self.assertNotContains(response, "PRIVATE")
         events = response.json()["events"]
@@ -348,41 +403,35 @@ class RecognitionJobTests(AuthenticatedAPITestCase):
         )
         self.assertEqual(events[-1]["data"], result)
 
-    def test_two_pass_request_can_take_longer_than_five_minutes(self):
+    def test_request_deadline_starts_after_preparation_and_cannot_restart(self):
         job = self.claim()
-        Deal.objects.filter(pk=self.deal.pk).update(drive_folder_id="folder")
-        service = "apps.policies.services.recognition"
-        stages = []
+        called = []
 
-        def fake_chat(*args, **kwargs):
-            stages.append(self.detail(job).data["stage"])
-            clock.monotonic.return_value += 180
-            return answer()
+        def delayed(*args, on_request, **kwargs):
+            clock.now.return_value += timedelta(seconds=30)
+            monotonic.monotonic.return_value += 30
+            expires = on_request()
+            called.append(expires)
+            with self.assertRaises(TimeoutError):
+                on_request()
+            clock.now.return_value += timedelta(seconds=299)
+            monotonic.monotonic.return_value += 299
+            jobs.maintain_recognitions()
+            return {"results": []}
 
         with (
-            patch.object(jobs, "time") as clock,
-            patch("apps.policies.ai_service.time", clock),
-            patch(
-                f"{service}.build_drive_file_tree_map",
-                return_value={"a": {"name": "a.docx"}},
-            ),
-            patch(f"{service}.download_drive_file", return_value=b"data"),
-            patch(f"{service}.extract_text_from_bytes", return_value="Полис"),
-            patch("apps.policies.ai_service._chat", side_effect=fake_chat),
+            patch.object(jobs, "timezone") as clock,
+            patch.object(jobs, "time") as monotonic,
+            patch.object(jobs, "recognize_policy_files", side_effect=delayed),
         ):
-            clock.monotonic.return_value = 10
+            clock.now.return_value = job.started_at
+            monotonic.monotonic.return_value = 10
             jobs.execute_recognition(job.pk)
-        self.assertEqual(stages, ["extracting", "verifying"])
-        messages = [
-            event.data["message"]
-            for event in job.recognition_events.filter(kind="processing")
-        ]
-        self.assertIn("Режим распознавания — текст", messages)
-        self.assertIn("Файл «a.docx» обработан", messages)
-        response = self.detail(job).data
-        self.assertEqual(response["status"], "succeeded")
-        self.assertEqual(response["result"]["verification"], {"status": "verified"})
+        self.assertEqual(called, [job.started_at + timedelta(seconds=330)])
+        self.assertEqual(self.detail(job).data["status"], "succeeded")
         self.assertEqual(
-            response["result"]["results"][0]["error"]["code"], "file_not_found"
+            datetime.fromisoformat(
+                self.api_client.get(self.latest).data["deadline_at"]
+            ),
+            called[0],
         )
-        self.assertEqual(response["result"]["results"][1]["fileId"], "a")

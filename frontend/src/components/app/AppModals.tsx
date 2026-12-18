@@ -318,7 +318,7 @@ export const AppModals: React.FC<AppModalsProps> = ({
               ) : (
                 <AddPolicyForm
                   key={policyPrefill?.recognition?.stage === 'completed' ? 'prefilled' : 'pending'}
-                  requiresManualReview={policyPrefill?.recognition?.requiresReview}
+                  fieldIssues={policyPrefill?.recognition?.fieldIssues}
                   salesChannels={salesChannels}
                   initialValues={policyPrefill?.values}
                   isEditing={false}

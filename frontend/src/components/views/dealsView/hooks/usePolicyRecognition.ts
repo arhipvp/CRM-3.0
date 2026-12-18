@@ -24,6 +24,7 @@ const isTemporaryError = (error: unknown) =>
 interface Recognition {
   stage: PolicyRecognitionJob['stage'] | 'uploading';
   since: number;
+  deadlineAt?: string | null;
   jobId?: string;
   result?: PolicyRecognitionPayload;
   error?: string;
@@ -32,9 +33,8 @@ interface Recognition {
 export interface RecognitionProgress {
   stage: Recognition['stage'];
   since: number;
-  requiresReview?: boolean;
+  deadlineAt?: string | null;
   recovered?: boolean;
-  reviewReason?: NonNullable<PolicyRecognitionPayload['verification']>['reason'];
   openDraft?: () => void;
 }
 
@@ -89,7 +89,7 @@ export function usePolicyRecognition(
         open,
         jobId,
         recovered: result?.recovered,
-        requiresReview: result?.verification?.status === 'unverified',
+        fieldIssues: result?.field_issues,
         onSaved: () => (jobId ? markSaved(jobId) : setRecognition(undefined)),
       });
     },
@@ -118,6 +118,7 @@ export function usePolicyRecognition(
       if (signal.aborted) return;
       const state = {
         since: Date.parse(job.created_at),
+        deadlineAt: job.deadline_at,
         jobId: job.id,
         stage: job.stage,
       };
@@ -255,8 +256,7 @@ export function usePolicyRecognition(
         stage: recognition.stage,
         since: recognition.since,
         recovered: recognition.result?.recovered,
-        requiresReview: recognition.result?.verification?.status === 'unverified',
-        reviewReason: recognition.result?.verification?.reason,
+        deadlineAt: recognition.deadlineAt,
         openDraft: () => publish(recognition, true),
       }
     : undefined;

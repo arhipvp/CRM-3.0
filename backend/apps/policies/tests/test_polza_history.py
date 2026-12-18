@@ -10,7 +10,9 @@ from django.test import SimpleTestCase
 class PolzaHistoryTests(SimpleTestCase):
     def setUp(self):
         self.run = Mock()
-        self.run.remaining.return_value = 600
+        self.deadline = 300
+        self.cancelled = Mock()
+        self.cancelled.is_set.return_value = False
         self.now = 0
         self.messages = [{"role": "user", "content": "Полис №1"}]
         self.credential = uuid4().hex
@@ -19,10 +21,10 @@ class PolzaHistoryTests(SimpleTestCase):
         )
 
         def advance(seconds):
-            self.assertEqual(seconds, 10)
+            self.assertLessEqual(seconds, 10)
             self.now += seconds
 
-        self.enterContext(patch.object(history, "sleep", side_effect=advance))
+        self.cancelled.wait.side_effect = advance
         self.client = self.enterContext(
             patch.object(history.httpx, "Client")
         ).return_value.__enter__.return_value
@@ -42,7 +44,9 @@ class PolzaHistoryTests(SimpleTestCase):
             api_key=self.credential,
             model="qwen",
             generation_id=gid,
-            run=self.run,
+            deadline=self.deadline,
+            cancelled=self.cancelled,
+            emit=self.run.emit,
         )
         self.assertNotIn(self.credential, str(self.run.emit.call_args_list))
         self.assertNotIn("PRIVATE", str(self.run.emit.call_args_list))
@@ -129,13 +133,34 @@ class PolzaHistoryTests(SimpleTestCase):
         )
         self.assertEqual(self.now, 40)
 
+    def test_generation_can_finish_after_previous_two_minute_limit(self):
+        self.now = 30
+        for finish in (83, 160, 299):
+            with self.subTest(finish=finish):
+                self.now = 30
+                polls = (finish - 30 + 9) // 10
+                self.assertEqual(
+                    self.recover(
+                        *[self.detail(status="pending")] * polls,
+                        self.detail(),
+                        self.log()
+                    ),
+                    '{"id":1}',
+                )
+                self.assertEqual(self.now, min(30 + polls * 10, 299))
+
+    def test_cancel_stops_pending_poll(self):
+        self.cancelled.wait.side_effect = [True]
+        self.assertIsNone(self.recover(self.detail(status="pending")))
+        self.client.stream.assert_called_once()
+
     def test_no_log_stops_at_deadline(self):
-        self.assertIsNone(self.recover(*[self.detail(hasLog=False)] * 12))
-        self.assertEqual(self.now, 110)
-        self.run.remaining.return_value = 6
-        self.assertIsNone(self.recover(httpx.Response(503)))
-        self.assertEqual(self.client.stream.call_args.kwargs["timeout"], 4)
-        self.run.remaining.return_value = 1
+        self.assertIsNone(self.recover(*[self.detail(hasLog=False)] * 31))
+        self.assertEqual(self.now, 300)
+        self.deadline = 304
+        self.assertIsNone(self.recover(httpx.Response(503), httpx.Response(503)))
+        self.assertEqual(self.client.stream.call_args_list[-2].kwargs["timeout"], 4)
+        self.assertEqual(self.now, 304)
         self.client.reset_mock()
         self.assertIsNone(self.recover())
         self.client.stream.assert_not_called()

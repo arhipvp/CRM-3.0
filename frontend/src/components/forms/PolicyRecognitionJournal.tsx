@@ -7,6 +7,7 @@ interface JournalProps {
   jobId?: string;
   stage: string;
   since: number;
+  deadlineAt?: string | null;
   error?: string | null;
   expanded: boolean;
   onToggleExpanded: () => void;
@@ -37,7 +38,7 @@ function groupEvents(events: PolicyRecognitionEvent[]) {
   let response: PolicyRecognitionEvent | undefined;
   let lastData: string | undefined;
   let model = '';
-  let budget = 600;
+  let deadline: string | undefined;
   let stageRow: PolicyRecognitionEvent | undefined;
   let startedAt: string | undefined;
   for (const event of events) {
@@ -53,7 +54,6 @@ function groupEvents(events: PolicyRecognitionEvent[]) {
           lastData = undefined;
           response = undefined;
         }
-        if (typeof data.budget_seconds === 'number') budget = data.budget_seconds;
         if (data.stage === 'preparing') startedAt = event.created_at;
         stageRow = { ...event, data: { ...data } };
         rows.push(stageRow);
@@ -61,6 +61,7 @@ function groupEvents(events: PolicyRecognitionEvent[]) {
       }
     }
     if (kind === 'request') {
+      if (typeof data.deadline_at === 'string') deadline = data.deadline_at;
       model = String(data.model ?? '');
       response = undefined;
       lastData = event.created_at;
@@ -84,7 +85,7 @@ function groupEvents(events: PolicyRecognitionEvent[]) {
     rows,
     model,
     lastData,
-    budget,
+    deadline,
     startedAt,
     received: String(response?.data.text ?? '').length,
   };
@@ -226,9 +227,17 @@ function Entry({ event }: { event: PolicyRecognitionEvent }) {
   );
 }
 
-function Journal({ jobId, stage, since, error, expanded, onToggleExpanded }: JournalProps) {
+function Journal({
+  jobId,
+  stage,
+  since,
+  deadlineAt,
+  error,
+  expanded,
+  onToggleExpanded,
+}: JournalProps) {
   const { events, notice } = usePolicyRecognitionEvents(jobId);
-  const { rows, model, lastData, budget, startedAt, received } = useMemo(
+  const { rows, model, lastData, deadline, startedAt, received } = useMemo(
     () => groupEvents(events),
     [events],
   );
@@ -249,6 +258,7 @@ function Journal({ jobId, stage, since, error, expanded, onToggleExpanded }: Jou
     lastData && !done && stage !== 'recovering'
       ? Math.max(0, Math.floor((now - Date.parse(lastData)) / 1000))
       : null;
+  const expires = Date.parse(deadlineAt || deadline || '');
   const start = startedAt ? Date.parse(startedAt) : since;
   const end = done && events.length ? Date.parse(events[events.length - 1].created_at) : now;
   return (
@@ -272,8 +282,9 @@ function Journal({ jobId, stage, since, error, expanded, onToggleExpanded }: Jou
             {stages[stage] ?? stage}
           </span>
           <span className="font-mono text-xs tabular-nums">
-            {duration(end - start)}
-            {stage !== 'queued' && stage !== 'uploading' && ' / ' + duration(budget * 1000)}
+            {Number.isFinite(expires) && !done
+              ? 'Осталось ' + duration(expires - now)
+              : duration(end - start)}
           </span>
         </div>
         {model && <div className="text-xs text-slate-500">{model}</div>}

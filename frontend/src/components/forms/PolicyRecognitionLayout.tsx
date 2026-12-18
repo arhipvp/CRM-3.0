@@ -97,6 +97,7 @@ export function PolicyRecognitionLayout({ context, children }: Props) {
             jobId={jobId}
             stage={stage}
             since={since}
+            deadlineAt={context.deadlineAt}
             error={error}
             expanded={fullWidth}
             onToggleExpanded={() => {

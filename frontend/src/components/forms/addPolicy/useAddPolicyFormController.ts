@@ -37,7 +37,7 @@ import {
 } from './types';
 
 export interface AddPolicyFormProps {
-  requiresManualReview?: boolean;
+  fieldIssues?: string[];
   onSubmit: (values: PolicyFormValues) => Promise<void>;
   onCancel: () => void;
   salesChannels: SalesChannel[];
@@ -86,12 +86,12 @@ export const useAddPolicyFormController = ({
   onSubmit,
   onCancel,
   salesChannels,
+  fieldIssues,
   initialValues,
   isEditing = false,
   initialInsuranceCompanyName,
   initialInsuranceTypeName,
   initialMortgageBankName,
-  requiresManualReview,
   defaultCounterparty,
   executorName,
   clients,
@@ -269,6 +269,7 @@ export const useAddPolicyFormController = ({
   const baselineSnapshot = useMemo(
     () =>
       buildInitialPolicyFormSnapshot({
+        fieldIssues,
         initialValues,
         isEditing,
         defaultCounterparty,
@@ -279,6 +280,7 @@ export const useAddPolicyFormController = ({
     [
       defaultCounterparty,
       executorName,
+      fieldIssues,
       initialValues,
       isEditing,
       salesChannels,
@@ -386,7 +388,7 @@ export const useAddPolicyFormController = ({
     setBrand(initialFormState.brand || '');
     setModel(initialFormState.model || '');
     setVin(initialFormState.vin || '');
-    setDeductible(initialFormState.deductible || '0');
+    setDeductible(initialFormState.deductible);
     setOfficialDealer(initialFormState.officialDealer ?? null);
     setGap(initialFormState.gap ?? null);
     setMortgageBankId(initialFormState.mortgageBankId || '');
@@ -576,7 +578,11 @@ export const useAddPolicyFormController = ({
 
     setStartDate(value);
 
-    if (payments.length && shouldUpdateFirstPayment) {
+    if (
+      payments.length &&
+      shouldUpdateFirstPayment &&
+      !firstPaymentEntry?.payment.missingRecognizedDate
+    ) {
       setPayments((prev) => {
         if (!prev.length || !prev[indexToUpdate]) {
           return prev;
@@ -596,7 +602,7 @@ export const useAddPolicyFormController = ({
       });
     }
 
-    if (!value || hasManualEndDate) {
+    if (!value || hasManualEndDate || fieldIssues?.includes('policy.end_date')) {
       return;
     }
     const defaultEnd = getDefaultEndDate(value);
@@ -719,8 +725,6 @@ export const useAddPolicyFormController = ({
   };
 
   const finalSubmitIntent = useRef(false);
-  const [manuallyReviewed, setManuallyReviewed] = useState(false);
-  const reviewPending = Boolean(requiresManualReview && !manuallyReviewed);
 
   const handleFormKeyDown = (event: React.KeyboardEvent<HTMLFormElement>) => {
     if (event.key !== 'Enter' || currentStep !== totalSteps) {
@@ -844,7 +848,7 @@ export const useAddPolicyFormController = ({
       return;
     }
     finalSubmitIntent.current = false;
-    if (reviewPending || financeRuleError) return;
+    if (financeRuleError) return;
     if (!number.trim() || !insuranceCompanyId || !insuranceTypeId) {
       setError('Заполните номер полиса, страховую компанию и тип страхования.');
       return;
@@ -912,11 +916,15 @@ export const useAddPolicyFormController = ({
         clientName: selectedClientName,
         startDate: startDate || null,
         endDate: endDate || null,
-        payments: payments.map((payment) => ({
-          ...payment,
-          incomes: payment.incomes.map(withoutFinancialRecordDate),
-          expenses: payment.expenses.map(withoutFinancialRecordDate),
-        })),
+        payments: payments.map((payment) => {
+          const payload = {
+            ...payment,
+            incomes: payment.incomes.map(withoutFinancialRecordDate),
+            expenses: payment.expenses.map(withoutFinancialRecordDate),
+          };
+          delete payload.missingRecognizedDate;
+          return payload;
+        }),
       });
     } catch (err) {
       setError(formatErrorMessage(err, 'Не удалось сохранить полис. Попробуйте позже.'));
@@ -1017,9 +1025,6 @@ export const useAddPolicyFormController = ({
     updateRecordField,
     removeRecord,
     handleSubmit,
-    manuallyReviewed,
-    setManuallyReviewed,
-    reviewPending,
     onCancel,
     onRequestAddClient,
     isEditing,

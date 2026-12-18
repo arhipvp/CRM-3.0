@@ -15,6 +15,7 @@ export const withoutFinancialRecordDate = (record: FinancialRecordDraft): Financ
 };
 
 export interface PaymentDraft {
+  missingRecognizedDate?: boolean;
   id?: string;
   kind?: 'premium' | 'pkv';
   autoDefault?: boolean;

@@ -430,13 +430,10 @@ describe('PoliciesTab', () => {
       recognitionProgress: {
         stage: 'completed',
         since: Date.now(),
-        requiresReview: true,
-        reviewReason: 'timeout',
         openDraft,
       },
     });
-    expect(screen.getByText('Черновик требует ручной проверки')).toBeVisible();
-    expect(screen.getByText('Истекло время ожидания ответа ИИ.')).toBeVisible();
+    expect(screen.getByText('Черновик полиса готов')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Открыть черновик' }));
     expect(openDraft).toHaveBeenCalledOnce();
   });

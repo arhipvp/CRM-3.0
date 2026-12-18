@@ -46,21 +46,66 @@ const renderForm = (
   );
 
 describe('AddPolicyForm', () => {
-  it('requires manual confirmation for an unverified recognition draft only', async () => {
+  it('preserves edits on repeated snapshots and leaves unrecognized dates blank', () => {
+    const draft = {
+      ...buildInitialValues([{ amount: '100', scheduledDate: '', incomes: [], expenses: [] }]),
+      endDate: '',
+    };
+    const form = () => (
+      <AddPolicyForm
+        initialValues={draft}
+        fieldIssues={['policy.end_date', 'payments.0.payment_date']}
+        clients={[]}
+        salesChannels={[]}
+        onCancel={vi.fn()}
+        onSubmit={vi.fn()}
+        onRequestAddClient={vi.fn()}
+      />
+    );
+    const { rerender, container } = render(form());
+    fireEvent.change(screen.getByLabelText(/Номер полиса/), { target: { value: 'EDIT' } });
+    rerender(form());
+    expect(screen.getByLabelText(/Номер полиса/)).toHaveValue('EDIT');
+    fireEvent.click(screen.getByRole('button', { name: 'Платежи и сроки' }));
+    const [start, end] = container.querySelectorAll('input[type=date]');
+    expect(end).toHaveValue('');
+    fireEvent.change(start, { target: { value: '2027-01-02' } });
+    expect(end).toHaveValue('');
+    expect(screen.getByText('Заполните вручную')).toBeVisible();
+    expect(screen.getByText(/Плановая дата не распознана/)).toBeVisible();
+  });
+
+  it('highlights missing policy and payment fields until filled', async () => {
+    renderForm(
+      {
+        ...buildInitialValues([{ amount: '', scheduledDate: '', incomes: [], expenses: [] }]),
+        number: '',
+      },
+      {
+        isEditing: false,
+        fieldIssues: ['policy.policy_number', 'payments.0.amount', 'payments.0.payment_date'],
+      },
+    );
+    const number = screen.getByLabelText(/Номер полиса/);
+    expect(screen.getByText('Заполните вручную')).toBeVisible();
+    fireEvent.change(number, { target: { value: 'ABC' } });
+    expect(screen.queryByText('Заполните вручную')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Платежи и сроки' }));
+    expect(await screen.findByText(/Плановая дата не распознана/)).toBeVisible();
+    expect(screen.getByText(/Укажите сумму больше нуля/)).toBeVisible();
+  });
+
+  it('saves a recognized draft without requiring a manual review checkbox', async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     renderForm(
       buildInitialValues([
         { amount: '10000', scheduledDate: '2026-01-13', incomes: [], expenses: [] },
       ]),
-      { isEditing: false, requiresManualReview: true, onSubmit },
+      { isEditing: false, onSubmit },
     );
-    expect(screen.getByText('Автоматическая проверка не завершена.')).toBeVisible();
+    expect(screen.queryByText('Данные сверены с полисом')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Контрагенты и финансы' }));
     const save = screen.getByRole('button', { name: 'Сохранить полис' });
-    expect(save).toBeDisabled();
-    fireEvent.submit(save.closest('form')!);
-    expect(onSubmit).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Данные сверены с полисом' }));
     expect(save).toBeEnabled();
     fireEvent.click(save);
     await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());

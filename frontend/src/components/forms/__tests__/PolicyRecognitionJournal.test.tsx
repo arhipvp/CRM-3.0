@@ -118,6 +118,7 @@ describe('PolicyRecognitionJournal', () => {
   it('shows a stalled connection, reconnects and clears content on access loss', async () => {
     const request = event(7, 'request', { model: 'Qwen', messages: [] });
     request.created_at = new Date(Date.now() - 31000).toISOString();
+    request.data.deadline_at = new Date(Date.now() + 269000).toISOString();
     read
       .mockResolvedValueOnce({
         events: [request],
@@ -129,6 +130,7 @@ describe('PolicyRecognitionJournal', () => {
       .mockRejectedValueOnce(new APIError('access', 404, '/events'));
     render(<PolicyRecognitionJournal {...props} jobId="one" />);
     await tick();
+    expect(screen.getByText('Осталось 04:29')).toBeVisible();
     expect(screen.getByText(/Ожидание ответа Polza/)).toBeVisible();
     await tick(1000);
     expect(screen.getByText(/Потеряна связь/)).toBeVisible();

@@ -2,7 +2,8 @@
 
 import json
 import re
-from time import monotonic, sleep
+from threading import Event
+from time import monotonic
 
 import httpx
 
@@ -40,7 +41,7 @@ def _get(client, deadline, path):
     return data
 
 
-def _lookup(client, deadline, gid, model, run):
+def _lookup(client, deadline, gid, model, emit, cancelled):
     detail = _get(client, deadline, "/" + gid)
     if detail["id"] != gid:
         raise _Reject("Идентификатор запроса в истории Polza.ai не совпадает.")
@@ -54,6 +55,8 @@ def _lookup(client, deadline, gid, model, run):
         or detail.get("responseMode", "stream") != "stream"
     ):
         raise _Reject("В истории Polza.ai нет полного потокового ответа.")
+    if cancelled.is_set():
+        return None
     log = _get(client, deadline, f"/{gid}/log")
     if log["generationId"] != gid:
         raise _Reject("Идентификатор генерации в журнале Polza.ai не совпадает.")
@@ -80,7 +83,7 @@ def _lookup(client, deadline, gid, model, run):
         raise _Reject("В журнале Polza.ai нет текста ответа модели.")
     duration = detail.get("generationTimeMs")
     tokens = (detail.get("usage") or {}).get("completion_tokens")
-    run.emit(
+    emit(
         "processing",
         message="В журнале Polza.ai найден завершённый запрос.",
         generation_id=gid,
@@ -95,36 +98,42 @@ def recover_answer(
     api_key: str,
     model: str,
     generation_id: str,
-    run,
+    deadline: float,
+    cancelled: Event,
+    emit,
 ) -> str | None:
     """Return only visible answer text. Never issue another completion request."""
     if not isinstance(generation_id, str) or not re.fullmatch(
         r"gen_[a-zA-Z0-9_-]{1,128}", generation_id
     ):
-        run.emit(
+        emit(
             "warning",
             message="Восстановление пропущено из-за неверного ID генерации Polza.ai.",
         )
         return None
-    deadline = monotonic() + min(120, run.remaining() - 2)
     if not api_key or deadline <= monotonic():
         return None
-    run.emit("processing", message="Поиск ответа в журнале Polza.ai.")
     with httpx.Client(
         headers={"Authorization": f"Bearer {api_key}"}, follow_redirects=False
     ) as client:
-        while monotonic() < deadline:
+        while not cancelled.is_set() and monotonic() < deadline:
+            now = monotonic()
+            next_poll = now + _POLL
+            # One final status check before the job expires, even when the
+            # regular cadence would land exactly on the deadline.
+            if now < deadline - 1 and next_poll >= deadline:
+                next_poll = deadline - 1
             try:
-                text = _lookup(client, deadline, generation_id, model, run)
+                text = _lookup(client, deadline, generation_id, model, emit, cancelled)
                 if monotonic() < deadline:
                     return text
                 break
             except (_NotReady, httpx.TransportError):
-                if deadline - monotonic() <= _POLL:
-                    break
-                sleep(_POLL)
+                # Poll at a fixed cadence, including the time spent reading the log.
+                if cancelled.wait(max(0, min(deadline, next_poll) - monotonic())):
+                    return None
             except _Reject as exc:
-                run.emit(
+                emit(
                     "warning",
                     message=str(exc)
                     or "Polza.ai не предоставила доступный журнал ответа.",
@@ -137,12 +146,10 @@ def recover_answer(
                 AttributeError,
                 httpx.HTTPError,
             ):
-                run.emit(
+                emit(
                     "warning",
                     message="Не удалось прочитать данные ответа в журнале Polza.ai.",
                 )
                 return None
-    run.emit(
-        "warning", message="Журнал Polza.ai не предоставил ответ за отведённое время."
-    )
+    emit("warning", message="Журнал Polza.ai не предоставил ответ за отведённое время.")
     return None

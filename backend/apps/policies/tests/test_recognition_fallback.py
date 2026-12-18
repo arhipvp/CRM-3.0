@@ -23,6 +23,10 @@ def chunk(text="", finish=None, **extra):
     )
 
 
+def iter_response(text):
+    yield chunk(text, "stop")
+
+
 def answer(*, number="DEMO-1", start="2026-03-01", amount=1320, vin="", contractor=""):
     return json.dumps(
         {
@@ -84,23 +88,19 @@ class RecognitionFallbackTests(SimpleTestCase):
         return_value=("k", "u", "m"),
     )
     @patch("apps.policies.ai_service.openai.OpenAI")
-    def test_slow_extraction_leaves_less_time_for_verification(self, sdk, _config):
-        def respond(**kwargs):
-            self.now += 350 if self.now == 100 else 20
-            self.assertTrue(kwargs["stream"])
-            return (part for part in [chunk(answer(number=str(self.now)), "stop")])
-
-        sdk.return_value.chat.completions.create.side_effect = respond
+    def test_single_paid_call_with_no_sdk_retries(self, sdk, _config):
+        create = sdk.return_value.chat.completions.create
+        create.return_value = (part for part in [chunk(answer(), "stop")])
         result = self.recognize(deadline=500)
-        self.assertEqual(self.events, ["extracting", "draft", "verifying"])
-        self.assertEqual([c.kwargs["timeout"] for c in sdk.call_args_list], [90, 50])
-        self.assertEqual([c.kwargs["max_retries"] for c in sdk.call_args_list], [0, 0])
-        self.assertEqual(result["verification"], {"status": "verified"})
-        self.assertEqual(result["results"][1]["data"]["policy"]["policy_number"], "470")
-        draft = self.drafts[0]
-        self.assertEqual(draft["results"][1]["data"]["policy"]["policy_number"], "450")
+        self.assertEqual(self.events, ["extracting", "draft"])
+        create.assert_called_once()
+        self.assertTrue(create.call_args.kwargs["stream"])
+        self.assertEqual(sdk.call_args.kwargs["max_retries"], 0)
+        self.assertNotIn("verification", result)
+        self.assertEqual(result["field_issues"], [])
+        self.assertEqual([result], self.drafts)
         self.assertEqual(
-            draft["verification"], {"status": "unverified", "reason": "timeout"}
+            result["results"][1]["data"]["policy"]["policy_number"], "DEMO-1"
         )
 
     @patch(
@@ -172,8 +172,8 @@ class RecognitionFallbackTests(SimpleTestCase):
             side_effect=lambda **opts: sdk(http_client=http, **opts),
         ):
             result = self.recognize()
-        self.assertEqual(result["verification"]["status"], "verified")
-        self.assertEqual(len(requests), 2)
+        self.assertEqual(result["field_issues"], [])
+        self.assertEqual(len(requests), 1)
         for request in requests:
             self.assertTrue(request["stream"])
             self.assertTrue(request["stream_options"]["include_usage"])
@@ -190,7 +190,6 @@ class RecognitionFallbackTests(SimpleTestCase):
 
         result = self.stream(
             response(),
-            response(),
             files=[
                 {
                     "id": "p",
@@ -200,14 +199,14 @@ class RecognitionFallbackTests(SimpleTestCase):
                 }
             ],
         )
-        self.assertEqual(result["verification"]["status"], "verified")
+        self.assertEqual(result["field_issues"], [])
         events = json.dumps(self.journal, ensure_ascii=False)
         self.assertNotIn("base64", events)
         self.assertNotIn("PRIVATE", events)
         self.assertIn("80x80", events)
         self.assertEqual(
             "".join(d["text"] for k, d in self.journal if k == "response_delta"),
-            answer() * 2,
+            answer(),
         )
         self.assertEqual(
             [
@@ -215,7 +214,7 @@ class RecognitionFallbackTests(SimpleTestCase):
                 for k, d in self.journal
                 if k == "response_end"
             ],
-            [30, 30],
+            [30],
         )
 
     @staticmethod
@@ -223,7 +222,7 @@ class RecognitionFallbackTests(SimpleTestCase):
         yield chunk(id="gen_first")
         raise TimeoutError()
 
-    @patch("apps.policies.ai_service.recover_answer")
+    @patch("apps.policies.recognition_stream.recover_answer")
     def test_extraction_without_id_skips_history(self, history):
         timeout = openai.APITimeoutError(
             request=httpx.Request("POST", "https://polza.ai/api/v1/chat/completions")
@@ -239,18 +238,16 @@ class RecognitionFallbackTests(SimpleTestCase):
             )
         )
 
-    @patch("apps.policies.ai_service.recover_answer")
+    @patch("apps.policies.recognition_stream.recover_answer")
     def test_recovered_first_answer_skips_paid_verification(self, history):
         history.return_value = answer()
         result = self.stream(
             self.interrupted_stream(), recover=True, base_url="https://polza.ai/api/v1/"
         )
-        self.assertEqual(self.events, ["extracting", "recovering"])
+        self.assertEqual(self.events, ["extracting"])
         self.assertEqual(result, self.drafts[0])
         self.assertTrue(result["recovered"])
-        self.assertEqual(
-            result["verification"], {"status": "unverified", "reason": "recovered"}
-        )
+        self.assertNotIn("verification", result)
         history.assert_called_once()
         self.assertEqual(history.call_args.kwargs["generation_id"], "gen_first")
         request = next(d for k, d in self.journal if k == "request")
@@ -261,52 +258,27 @@ class RecognitionFallbackTests(SimpleTestCase):
             [{"stage": "extracting", "text": answer()}],
         )
 
-    @patch("apps.policies.ai_service.recover_answer")
-    def test_verification_recovers_only_its_own_stream(self, history):
-        def extraction():
-            yield chunk(answer(), "stop", id="gen_first")
-
-        def verification():
-            yield chunk("incomplete", id="gen_second")
-            raise ConnectionError("broken")
-
-        history.return_value = answer(number="CHECKED")
+    @patch("apps.policies.recognition_stream.recover_answer")
+    def test_recovered_field_errors_keep_other_data(self, history):
+        history.return_value = answer(start="2026-02-31", vin="INVALID", amount=0)
         result = self.stream(
-            extraction(),
-            verification(),
-            recover=True,
-            base_url="https://polza.ai/api/v1",
+            self.interrupted_stream(), recover=True, base_url="https://polza.ai/api/v1"
         )
         self.assertTrue(result["recovered"])
-        self.assertEqual(result["verification"], {"status": "verified"})
+        self.assertCountEqual(
+            result["field_issues"],
+            [
+                "policy.start_date",
+                "policy.vehicle_vin",
+                "payments.0.amount",
+                "payments.0.payment_date",
+            ],
+        )
         self.assertEqual(
-            result["results"][0]["data"]["policy"]["policy_number"], "CHECKED"
-        )
-        self.assertEqual(history.call_args.kwargs["generation_id"], "gen_second")
-        self.assertEqual(self.events, ["extracting", "verifying", "recovering"])
-        self.assertEqual(
-            [d["stage"] for k, d in self.journal if k == "recovered"], ["verifying"]
+            result["results"][0]["data"]["policy"]["policy_number"], "DEMO-1"
         )
 
-    @patch("apps.policies.ai_service.recover_answer")
-    def test_verification_without_frames_does_not_reuse_first_id_or_replace_valid_draft(
-        self, history
-    ):
-        def extraction():
-            yield chunk(answer(), "stop", id="gen_first")
-
-        result = self.stream(
-            extraction(),
-            TimeoutError(),
-            recover=True,
-            base_url="https://polza.ai/api/v1",
-        )
-        history.assert_not_called()
-        self.assertNotIn("recovered", result)
-        self.assertEqual(result["verification"]["status"], "unverified")
-        self.assertEqual(result["results"], self.drafts[0]["results"])
-
-    @patch("apps.policies.ai_service.recover_answer")
+    @patch("apps.policies.recognition_stream.recover_answer")
     def test_no_history_for_old_jobs_other_hosts_and_rejected_requests(self, history):
         self.stream(TimeoutError(), base_url="https://polza.ai/api/v1")
         self.stream(TimeoutError(), recover=True, base_url="https://example.invalid/v1")
@@ -315,15 +287,13 @@ class RecognitionFallbackTests(SimpleTestCase):
         self.stream(error, recover=True, base_url="https://polza.ai/api/v1")
         history.assert_not_called()
 
-    @patch("apps.policies.ai_service.recover_answer")
+    @patch("apps.policies.recognition_stream.recover_answer")
     def test_invalid_or_missing_log_does_not_create_draft(self, history):
         for content in [
             None,
             answer()[:-1],
             answer() + " trailing",
-            answer(start="2026-02-31"),
-            answer(vin="INVALID"),
-            answer(amount=0),
+            '{"policy":{"unknown":true}}',
             "{}",
         ]:
             with self.subTest(content=content):
@@ -346,9 +316,7 @@ class RecognitionFallbackTests(SimpleTestCase):
             raise ConnectionError("PRIVATE")
 
         result = self.stream(broken())
-        self.assertEqual(
-            result["verification"], {"status": "unverified", "reason": "unavailable"}
-        )
+        self.assertEqual(result, self.drafts[0])
         self.assertEqual(len(self.drafts), 1)
         self.assertNotIn("PRIVATE", str(self.journal))
 
@@ -370,9 +338,7 @@ class RecognitionFallbackTests(SimpleTestCase):
 
         try:
             result = self.stream(stalled())
-            self.assertEqual(
-                result["verification"], {"status": "unverified", "reason": "timeout"}
-            )
+            self.assertEqual(result, self.drafts[0])
             self.assertEqual(len(self.drafts), 1)
         finally:
             release.set()
@@ -414,20 +380,10 @@ class RecognitionFallbackTests(SimpleTestCase):
             release.wait(5)
 
         try:
-            result = self.stream(response(), response())
-            self.assertEqual(result["verification"]["status"], "verified")
+            result = self.stream(response())
+            self.assertEqual(result["field_issues"], [])
         finally:
             release.set()
-
-    def test_partial_verification_preserves_first_answer(self):
-        def response(done):
-            yield chunk(answer() if done else answer()[:70], "stop" if done else None)
-
-        result = self.stream(response(True), response(False))
-        self.assertEqual(
-            result["verification"], {"status": "unverified", "reason": "unavailable"}
-        )
-        self.assertEqual(self.events, ["extracting", "verifying"])
 
     @patch("apps.policies.ai_service._chat_request")
     def test_provider_error_body_not_persisted(self, chat):
@@ -439,76 +395,53 @@ class RecognitionFallbackTests(SimpleTestCase):
         self.assertNotIn("private content", json.dumps(result))
         self.assertEqual(result["results"][1]["error"]["code"], "ai_invalid_request")
 
-    @patch("apps.policies.ai_service._chat_request")
-    def test_late_verification_returns_snapshot_with_files(self, chat):
-        def respond(*args, **kwargs):
-            self.now += 301
-            return answer(number=str(self.now))
-
-        chat.side_effect = respond
-        result = self.recognize()
-        self.assertEqual(result, self.drafts[0])
-        self.assertEqual(result["verification"]["reason"], "timeout")
+    def test_blank_bad_fields_do_not_discard_other_payments(self):
+        raw = json.loads(answer())
+        raw["payments"].insert(0, {"amount": "1x2", "payment_date": "2026-02-31"})
+        raw["policy"].update({"policy_number": None, "end_date": "2025-01-01"})
+        raw["policy"]["extra"] = "PRIVATE"
+        result = self.stream(iter_response(json.dumps(raw)))
+        data = result["results"][0]["data"]
+        self.assertEqual(data["policy"]["end_date"], "")
+        self.assertNotIn("extra", data["policy"])
         self.assertEqual(
-            [r["fileId"] for r in result["results"]], ["missing", "p", "q"]
+            data["payments"][0],
+            {"amount": "", "payment_date": "", "actual_payment_date": ""},
         )
-        self.assertEqual(result["results"][0]["status"], "error")
-        self.assertEqual(result["results"][1]["data"]["policy"]["policy_number"], "401")
-        self.assertNotIn("data", result["results"][2])
-        self.assertEqual(chat.call_count, 2)
-
-    @patch("apps.policies.ai_service._chat")
-    def test_vision_outage_returns_unverified_draft(self, chat):
-        image = BytesIO()
-        Image.new("RGB", (50, 50)).save(image, format="PNG")
-        self.files = [
-            {"id": "p", "name": "полис.png", "content": image.getvalue(), "text": ""}
-        ]
-        chat.side_effect = [
-            answer(),
-            PolicyRecognitionError("Сервис недоступен", status_code=503),
-        ]
-        result = self.recognize()
-        self.assertEqual(self.events, ["extracting", "draft", "verifying"])
-        self.assertEqual(
-            result["verification"], {"status": "unverified", "reason": "unavailable"}
+        self.assertEqual(data["payments"][1]["amount"], "1320")
+        self.assertCountEqual(
+            result["field_issues"],
+            [
+                "policy.policy_number",
+                "policy.end_date",
+                "payments.0.amount",
+                "payments.0.payment_date",
+            ],
         )
-        self.assertEqual(result["results"], self.drafts[0]["results"])
-        self.assertEqual(self.drafts[0]["verification"]["reason"], "timeout")
-        self.assertNotIn("image_url", json.dumps(result))
 
-    @patch("apps.policies.ai_service._chat")
-    def test_unsafe_draft_is_not_exposed_on_timeout(self, chat):
-        for draft in (
-            answer(vin="INVALID"),
-            answer(number=""),
-            answer(start="2026-02-31"),
-            answer(start="2027-03-01"),
-            answer(contractor="Неверный контрагент"),
-            answer(amount="неизвестно"),
-            answer(amount=-10),
-            "{}",
-        ):
-            with self.subTest(draft=draft):
-                chat.side_effect = [
-                    draft,
-                    PolicyRecognitionError("Таймаут", code="ai_timeout"),
-                ]
-                result = self.recognize()
-                self.assertEqual(self.drafts, [])
-                self.assertNotIn("verification", result)
-                self.assertTrue(all(r["status"] == "error" for r in result["results"]))
+    def test_valid_date_and_amount_survive_invalid_vin_and_deductible(self):
+        raw = json.loads(answer(vin="bad"))
+        raw["policy"].update(insurance_type="КАСКО", deductible="неизвестно")
+        result = self.stream(iter_response(json.dumps(raw)))
+        self.assertCountEqual(
+            result["field_issues"], ["policy.vehicle_vin", "policy.deductible"]
+        )
+        data = result["results"][0]["data"]
+        self.assertEqual(data["policy"]["vehicle_vin"], "")
+        self.assertEqual(data["policy"]["deductible"], "")
+        self.assertEqual(data["payments"][0]["payment_date"], "2026-03-01")
+        self.assertEqual(data["payments"][0]["amount"], "1320")
 
-    @patch("apps.policies.ai_service._chat")
-    def test_invalid_verification_only_keeps_the_validated_draft(self, chat):
-        for invalid in ("bad-json", "{}"):
-            with self.subTest(invalid=invalid):
-                chat.reset_mock()
-                chat.side_effect = [answer(), invalid]
-                result = self.recognize()
-                self.assertEqual(chat.call_count, 2)
-                self.assertEqual(result["verification"]["status"], "unverified")
-                self.assertEqual(result["results"], self.drafts[-1]["results"])
+    def test_missing_sections_and_invalid_types_are_local_errors(self):
+        for raw in [
+            {"policy": {"policy_number": "ABC"}, "payments": [None]},
+            {"payments": [{"amount": 42}]},
+        ]:
+            with self.subTest(raw=raw):
+                result = self.stream(iter_response(json.dumps(raw)))
+                self.assertEqual(result["results"][0]["status"], "parsed")
+                self.assertIn("policy.insurance_type", result["field_issues"])
+                self.assertIn("payments.0.payment_date", result["field_issues"])
 
     @patch("apps.policies.ai_service._chat")
     def test_no_fallback_or_paid_retries_on_invalid_first_response_or_auth_error(
@@ -517,7 +450,7 @@ class RecognitionFallbackTests(SimpleTestCase):
         for replies in (
             ["bad-json"],
             [PolicyRecognitionError("Таймаут", code="ai_timeout")],
-            [answer(), PolicyRecognitionError("Ошибка авторизации", status_code=401)],
+            [PolicyRecognitionError("Ошибка авторизации", status_code=401)],
         ):
             with self.subTest(replies=replies):
                 chat.reset_mock()
@@ -552,7 +485,7 @@ class RecognitionSnapshotTests(TestCase):
     ):
         tree.return_value = {"id": {"name": "пример.docx"}}
         extract.return_value = "Договор страхования. VIN WAUZZZF4XNN010456"
-        chat.side_effect = [answer(), TimeoutError()]
+        chat.return_value = answer()
         snapshots = []
         result = recognize_policy_files(
             SimpleNamespace(drive_folder_id="folder"),
